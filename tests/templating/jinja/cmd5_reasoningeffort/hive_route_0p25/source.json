@@ -1,0 +1,42 @@
+{
+  "renderer_compare_sha": "6874c146cf2d2eadfb95ee4ec7e35643811771aa",
+  "renderer_version": "v5.1+reasoningeffort",
+  "base": "eval",
+  "mode": "raw",
+  "add_bos": true,
+  "note": "platform_instruction_override is the datatools system-turn text without its tools section, as Hive sends it",
+  "trajectory": {
+    "id": "5a6d1e2f-0000-4000-8000-000000000008",
+    "source": "renderer_dashboard/samples",
+    "split": "test",
+    "preamble": {
+      "safety_preamble": {
+        "mode": "contextual"
+      },
+      "default_preamble": {
+        "mode": "interactive"
+      },
+      "developer_preamble": null,
+      "react_config": {
+        "tools": [],
+        "reasoning_effort": "ON",
+        "grounding_style": "SPAN",
+        "reasoning_effort_level": 0.25
+      },
+      "current_timestamp": "2026-12-04 09:00:00"
+    },
+    "turns": [
+      {
+        "role": "User",
+        "contents": [
+          {
+            "content_type": "text",
+            "text": "Name three primary colors.",
+            "language_id": null,
+            "grounding_spans": null
+          }
+        ]
+      }
+    ]
+  }
+}

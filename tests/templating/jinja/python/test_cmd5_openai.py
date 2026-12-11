@@ -122,132 +122,27 @@ def test_tool_result_images_render_placeholders(
 
 
 @pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-@pytest.mark.parametrize("template_name", CMD5_TEMPLATE_NAMES)
-@pytest.mark.parametrize("mode", ["low", "medium", "high", "max", "xhigh"])
-def test_reasoning_effort_renders_once_in_system_turn(
-    mode: str, template_name: str, engine: Engine
-) -> None:
-    clause = f"Reasoning effort: {mode}."
-    rendered = render_template(
-        CMD5_TEMPLATE_DIR,
-        template_name,
-        engine,
-        messages=[
-            {"role": "system", "content": "Task preamble."},
-            {"role": "user", "content": "Solve it."},
-        ],
-        add_generation_prompt=True,
-        bos_token="<BOS_TOKEN>",
-        reasoning_effort=mode,
-    )
-
-    assert rendered.count(clause) == 1
-    assert "Task preamble." in rendered
-    assert rendered.index(clause) < rendered.index("Task preamble.")
-
-
-@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-@pytest.mark.parametrize("template_name", CMD5_TEMPLATE_NAMES)
-@pytest.mark.parametrize("mode", ["low", "medium", "high", "max", "xhigh"])
-def test_eval_effort_preserves_platform_and_task_preambles(
-    mode: str, template_name: str, engine: Engine
-) -> None:
-    clause = f"Reasoning effort: {mode}."
-    rendered = render_template(
-        CMD5_TEMPLATE_DIR,
-        template_name,
-        engine,
-        messages=[
-            {"role": "system", "content": "Task-specific developer instruction."},
-            {"role": "user", "content": "Solve it."},
-        ],
-        add_generation_prompt=True,
-        bos_token="<BOS_TOKEN>",
-        platform_instruction_override="Platform instruction.",
-        reasoning_effort=mode,
-    )
-
-    assert rendered.count(clause) == 1
-    assert rendered.index("Platform instruction.") < rendered.index(clause)
-    assert rendered.index(clause) < rendered.index(
-        "Task-specific developer instruction."
-    )
-
-
-@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-@pytest.mark.parametrize("template_name", CMD5_TEMPLATE_NAMES)
-@pytest.mark.parametrize("mode", ["low", "medium", "high", "max", "xhigh"])
-def test_prerendered_reasoning_effort_is_not_duplicated(
-    mode: str, template_name: str, engine: Engine
-) -> None:
-    clause = f"Reasoning effort: {mode}."
-    platform_instruction = f"Platform instruction.\n\n{clause}\n\nDefault instruction."
-    rendered = render_template(
-        CMD5_TEMPLATE_DIR,
-        template_name,
-        engine,
-        messages=[
-            {"role": "system", "content": "Developer instruction."},
-            {"role": "user", "content": "Solve it."},
-        ],
-        add_generation_prompt=True,
-        bos_token="<BOS_TOKEN>",
-        platform_instruction_override=platform_instruction,
-        reasoning_effort=mode,
-        reasoning_effort_instruction_rendered=True,
-    )
-
-    assert rendered.count(clause) == 1
-    assert rendered.index("Platform instruction.") < rendered.index(clause)
-    assert rendered.index(clause) < rendered.index("Default instruction.")
-    assert rendered.index("Default instruction.") < rendered.index(
-        "Developer instruction."
-    )
-
-
-@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-def test_missing_reasoning_effort_preserves_legacy_rendering(engine: Engine) -> None:
-    rendered = render_template(
-        CMD5_TEMPLATE_DIR,
-        CMD5_TEMPLATE_NAME,
-        engine,
-        messages=[{"role": "user", "content": "Solve it."}],
-        add_generation_prompt=True,
-        bos_token="<BOS_TOKEN>",
-    )
-
-    assert "Reasoning effort:" not in rendered
-
-
-@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-@pytest.mark.parametrize("template_name", CMD4_TEMPLATE_NAMES)
-def test_cmd4_ignores_reasoning_effort(template_name: str, engine: Engine) -> None:
-    rendered = render_template(
-        CMD5_TEMPLATE_DIR,
-        template_name,
-        engine,
-        messages=[{"role": "user", "content": "Solve it."}],
-        add_generation_prompt=True,
-        bos_token="<BOS_TOKEN>",
-        reasoning_effort="custom",
-    )
-
-    assert "Reasoning effort:" not in rendered
-
-
-@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-@pytest.mark.parametrize("template_name", CMD5_TEMPLATE_NAMES)
-def test_unfamiliar_reasoning_effort_renders(
+@pytest.mark.parametrize("template_name", CMD5_TEMPLATE_NAMES + CMD4_TEMPLATE_NAMES)
+def test_released_templates_ignore_reasoning_effort(
     template_name: str, engine: Engine
 ) -> None:
+    # Only cmd5-reasoningeffort (renderer v5.1+reasoningeffort) renders an effort;
+    # released versions keep rendering as they did, since command_data caches them.
+    kwargs = {
+        "messages": [{"role": "user", "content": "Solve it."}],
+        "add_generation_prompt": True,
+        "bos_token": "<BOS_TOKEN>",
+    }
     rendered = render_template(
         CMD5_TEMPLATE_DIR,
         template_name,
         engine,
-        messages=[{"role": "user", "content": "Solve it."}],
-        add_generation_prompt=True,
-        bos_token="<BOS_TOKEN>",
-        reasoning_effort="custom",
+        reasoning_effort="high",
+        reasoning_effort_level="high",
+        **kwargs,
     )
 
-    assert "Reasoning effort: custom." in rendered
+    assert "effort:" not in rendered.lower()
+    assert rendered == render_template(
+        CMD5_TEMPLATE_DIR, template_name, engine, reasoning_effort="high", **kwargs
+    )
