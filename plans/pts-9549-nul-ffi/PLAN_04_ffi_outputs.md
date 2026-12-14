@@ -2,15 +2,15 @@
 
 Files: `src/ffi.rs`, `gobindings/melody.h`, `gobindings/ffi.go`, `gobindings/vision.go`.
 
-Following Q4, these changes go only into the new `V2` output structs, returned by the `_v2` functions from Phase 3:
+Following Q4, these changes go only into the new `WithLen` output structs, returned by the `_with_len` functions from Phase 3:
 
-- `CAggregatedResultResponseV2` (and its nested result, tool-call, parameter, citation and search-query structs);
-- `CRenderResultV2`;
-- `CVisionGenerationResponseV2`.
+- `CAggregatedResultResponseWithLen` (and its nested result, tool-call, parameter, citation and search-query structs);
+- `CRenderResultWithLen`;
+- `CVisionGenerationResponseWithLen`.
 
-Each gets its own `_v2` free function. The old structs and old free functions stay as they are.
+Each gets its own `_with_len` free function. The old structs and old free functions stay as they are.
 
-## Outputs that become `MelodyOwnedStr` in the V2 structs
+## Outputs that become `MelodyOwnedStr` in the WithLen structs
 
 | C function | Struct.field | Rust line | Go line | Today, on NUL |
 |---|---|---|---|---|
@@ -22,7 +22,7 @@ Each gets its own `_v2` free function. The old structs and old free functions st
 | filter write/flush | `CSearchQueryDelta.text` | 807 | 340 | Caught panic |
 | vision parse (both) | `CVisionSegment.text`, `CVisionElement.element_type` / `.description` / `.title` / `.html` | 1906, 1928–1932 | `vision.go` 119–153 | Silently `""` (`c_string_or_empty`, line 1870) |
 
-Every new `*_v2` free function must free these fields with `ffi_str::free_owned` (using the stored length), not `CString::from_raw`. Rendered prompts containing NUL are returned byte-for-byte (Q6).
+Every new `*_with_len` free function must free these fields with `ffi_str::free_owned` (using the stored length), not `CString::from_raw`. Rendered prompts containing NUL are returned byte-for-byte (Q6).
 
 ## Error strings
 
@@ -38,5 +38,5 @@ Every new `*_v2` free function must free these fields with `ffi_str::free_owned`
 
 ## Done when
 
-- No `_v2` function builds a data field with `CString::new`.
+- No `_with_len` function builds a data field with `CString::new`.
 - Go tests show that a rendered prompt containing a NUL (from message content and from a document) comes back byte-for-byte, and that a filter fed a NUL-containing decoded token returns it in `Content` without an error.

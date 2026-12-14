@@ -5,7 +5,7 @@
 ### Rust (`cargo test --all-features`, run in CI by `rust-ci.yml`)
 
 - `src/ffi_str.rs` unit tests (Phase 1).
-- A new `#[cfg(test)]` module in `src/tokenizers.rs` that calls `encode_with_len` / `decode_with_len` through their C signatures on `tokenizers/data/multilingual+255k+bos+eos+sptok+fim+agents3.json` and compares the IDs with `Tokenizer::encode` on the same `&str`. Inputs:
+- A new `#[cfg(test)]` module in `src/tokenizers.rs` that calls `melody_tokenizer_encode_with_len` / `melody_tokenizer_decode_with_len` through their C signatures on `tokenizers/data/multilingual+255k+bos+eos+sptok+fim+agents3.json` and compares the IDs with `Tokenizer::encode` on the same `&str`. Inputs:
   - `"\0"`
   - `"\0abc"`
   - `"ab\0c"`
@@ -15,7 +15,7 @@
   - invalid UTF-8 bytes
   - a long text with a NUL past the truncation length
 
-  Also call the deprecated `encode` and assert its behaviour is unchanged (it still truncates; that is documented legacy behaviour). Invalid UTF-8 must still produce an empty encoding through `encode_with_len` (Q5).
+  Also call the deprecated `encode` and assert its behaviour is unchanged (it still truncates; that is documented legacy behaviour). Invalid UTF-8 must still produce an empty encoding through `melody_tokenizer_encode_with_len` (Q5).
 - Tests in `src/ffi.rs` that call the extern functions directly with NUL inputs, and assert the outputs and `*_free` under Miri (if feasible) or at least ASan in CI (optional).
 
 ### Go (`make golang-bindings-test`, run in CI by `go-bindings-ci.yaml`)
@@ -34,7 +34,7 @@ Update `release/main.go` if the Go tokenizer API changes. The default plan is to
 ## Version and release
 
 - Bump `version` in `Cargo.toml` and update `Cargo.lock`, inside the PR, following the convention from #140, #152 and #165. Merging to `main` triggers `auto-release.yml`, which creates `vX.Y.Z` and in turn runs `go-lib-release.yml` (static libraries for 4 platforms) and `python-build-wheels.yml`.
-- Version: **`0.16.0`**. The ABI is purely additive (Q4), but the new `_v2` / `_with_len` surface and the Go wrappers' behaviour change (NUL is no longer truncated) warrant a minor bump. Old C callers keep working.
+- Version: **`0.16.0`**. The ABI is purely additive (Q4), but the new `_with_len` / `melody_tokenizer_*` surface and the Go wrappers' behaviour change (NUL is no longer truncated) warrant a minor bump. Old C callers keep working.
 - Python wheels are rebuilt automatically. They are unaffected functionally.
 
 ## Downstream rollout (outside this repo; listed so nothing is missed)
@@ -58,7 +58,7 @@ Update `release/main.go` if the Go tokenizer API changes. The default plan is to
 One PR on `jasonozuzu/pts-9549-fix-nul-truncation-at-the-melody` containing Phases 1–5 and the version bump (Q7). Suggested commit order, so it can be reviewed commit by commit:
 
 1. The `ffi_str` types and helpers, plus the header additions.
-2. Tokenizer `_with_len` symbols, panic safety, `tokenizers.h` drift fixes, the Go wrapper switch and tokenizer tests.
-3. `ffi.rs` `_v2` inputs (filter, vision, templating), the `melody.h` V2 structs and the Go switch.
-4. `ffi.rs` `_v2` outputs and free functions, the Go readers, and tests.
+2. Tokenizer `melody_tokenizer_*_with_len` symbols, panic safety, `tokenizers.h` drift fixes, the Go wrapper switch and tokenizer tests.
+3. `ffi.rs` `_with_len` inputs (filter, vision, templating), the `melody.h` `...WithLen` structs and the Go switch.
+4. `ffi.rs` `_with_len` outputs and free functions, the Go readers, and tests.
 5. The version bump to `0.16.0` and `Cargo.lock`.

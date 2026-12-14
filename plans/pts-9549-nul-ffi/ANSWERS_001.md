@@ -97,3 +97,18 @@ Follow-up investigation (blobheart at `~/Desktop/Repos/blobheart`) supports b:
 **Answer: a.**
 
 Planning closed after round 2. The user confirmed the plan is ready to execute.
+
+## Q12. Naming for the new length-aware C functions and structs (raised after planning closed)
+
+- a. `_len` suffix, following GLib (`g_string_new_len`).
+- b. `_with_len` suffix.
+- c. `_v2` suffix, following SQLite and Linux system calls.
+- d. A suffix now, then rename to plain names in 0.17.
+
+**Answer: b**, applied everywhere: functions use `_with_len` and structs use `WithLen`. The new tokenizer functions also get the `melody_tokenizer_` prefix (e.g. `melody_tokenizer_encode_with_len`).
+
+Reasoning:
+
+- Readability for melody's own maintainers matters more than outside precedent; GLib recognition doesn't help a Rust/Go team.
+- `_v2` was rejected because it collides with the template names (`cmd4-v2`) and says nothing about what changed.
+- The accepted cost is the double `with` on two option setters, e.g. `melody_filter_options_with_inclusive_stops_with_len`.
