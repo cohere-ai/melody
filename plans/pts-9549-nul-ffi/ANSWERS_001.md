@@ -79,3 +79,21 @@ Follow-up investigation (blobheart at `~/Desktop/Repos/blobheart`) supports b:
 - c. No communication needed.
 
 **Answer: c.**
+
+## Q10. When should the deprecated symbols be removed?
+
+- a. In the first minor release after blobheart is running on `0.16.x` (e.g. `0.17.0`), tracked by a follow-up Linear ticket.
+- b. Keep them indefinitely.
+- c. Decide later, with no ticket.
+
+**Answer: a.**
+
+## Q11. Should Go's `FromBytes` / `FromBytesWithTruncation` / `FromFile` report tokenizer-construction failures as errors?
+
+- a. Yes: return a non-nil `error` when Rust returns NULL.
+- b. Still panic in Go on NULL.
+- c. Leave construction functions out of scope.
+
+**Answer: a.**
+
+Planning closed after round 2. The user confirmed the plan is ready to execute.

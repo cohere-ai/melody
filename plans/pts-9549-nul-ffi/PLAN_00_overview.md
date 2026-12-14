@@ -38,6 +38,10 @@ See `ANSWERS_001.md`.
 - **Delivery:** one PR, one release (Q7).
 - **Headers:** fix the drift by hand; no layout tests, no cbindgen (Q8).
 - **Communication:** no customer communication for the embedding change (Q9).
+- **Deprecated symbols:** remove them in the first minor release after blobheart is on `0.16.x`, via a follow-up ticket (Q10).
+- **Tokenizer construction failures:** Go's `FromBytes` / `FromBytesWithTruncation` / `FromFile` return a real `error` when Rust returns NULL after a caught panic (Q11).
+
+Status: **planning closed; ready to execute.**
 
 ## Chapters
 

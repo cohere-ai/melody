@@ -13,7 +13,7 @@ The old symbols stay as deprecated wrappers (Q1).
 2. **`decode_with_len(ptr, ids, len, skip_special_tokens) -> MelodyOwnedStr`**. Interior NULs are preserved. Free it with `melody_owned_str_free`.
 3. **Token strings in `Buffer.tokens`.** Today these are built with `CString::new(s).unwrap()`, which aborts the process if a token contains a NUL. Byte-level BPE (the Embed v4 tokenizer) maps NUL to a printable character, but WordPiece-style or character tokenizers can produce a raw `"\0"` token. Fix: `encode_with_len` returns tokens as an array of `MelodyOwnedStr` (a new field `token_strs` on a new `BufferV2`, or a parallel `token_lens: *mut usize`; see Buffer changes).
 4. **The old `encode` / `decode`** become thin wrappers: `encode` calls `encode_with_len` with a `MelodyStr` built from `CStr::from_ptr(...).to_bytes()`, so its behaviour is unchanged. Mark both `#[deprecated]` in the doc comments and the header. Keep their exact signatures.
-5. **Panic safety for all tokenizer C functions.** `from_bytes`, `from_bytes_with_truncation` (which calls `panic!` on an invalid direction), `from_file` and `vocab_size` currently abort the process on panic. Wrap them in `catch_unwind` and return null or 0 on failure. Go's `FromBytes` already returns an `error`, so it can start reporting a null tokenizer as a real error.
+5. **Panic safety for all tokenizer C functions.** `from_bytes`, `from_bytes_with_truncation` (which calls `panic!` on an invalid direction), `from_file` and `vocab_size` currently abort the process on panic. Wrap them in `catch_unwind` and return null or 0 on failure. Go's `FromBytes`, `FromBytesWithTruncation` and `FromFile` return a non-nil `error` when Rust returns NULL (Q11). Their signatures already include `error`.
 
 ## Buffer changes
 
