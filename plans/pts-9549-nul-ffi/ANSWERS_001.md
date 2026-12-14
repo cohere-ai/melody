@@ -21,3 +21,61 @@
 - b. Write it up as a plan first.
 
 **Answer: b.** Planning session `pts-9549-nul-ffi`.
+
+## Q4. ABI strategy for `src/ffi.rs` (templating, filter, vision)
+
+- a. Change in place: switch the structs and functions to `MelodyStr` / `MelodyOwnedStr`, update `melody.h` and Go in the same PR, and bump to `0.16.0`.
+- b. Add `_v2` symbols and structs, keeping the old ones as deprecated, the same as the tokenizer.
+- c. Additive length fields: keep the `char*` fields and append `size_t *_len` fields to each struct.
+
+**Answer: b**, add new methods. The user is concerned about breaking the Go callers in blobheart.
+
+Follow-up investigation (blobheart at `~/Desktop/Repos/blobheart`) supports b:
+
+- blobheart only imports the Go packages (`gobindings`, `gobindings/tokenizers`, `gobindings/orderedjson`). It never calls the C interface directly.
+- blobheart pins melody in **two independent places**:
+  - `go.mod`, which is currently `github.com/cohere-ai/melody v0.15.4`;
+  - `Makefile`'s `MELODY_VERSION = v0.15.4`, which has a renovate annotation. The Makefile downloads `libcohere_melody.<os>-<arch>.tar.gz` from the GitHub release into `vendor/github.com/cohere-ai/melody/target/release/`.
+- If those pins drift, in-place layout changes would link successfully and then silently corrupt memory. With additive symbols:
+  - a new Go wrapper with an old `.a` fails loudly at link time (missing symbol);
+  - an old Go wrapper with a new `.a` keeps working.
+
+## Q5. Invalid UTF-8 in tokenizer input
+
+- a. Lossy: replace with U+FFFD and encode.
+- b. Error: return an error and add a new Go method that returns `error`.
+- c. Keep today's behaviour (an empty encoding).
+
+**Answer: c.**
+
+## Q6. NUL in user content reaching the rendered prompt
+
+- a. Pass it through byte-for-byte.
+- b. Strip NUL during rendering.
+- c. Reject with a render error (400).
+
+**Answer: a.**
+
+## Q7. PR structure and release cadence
+
+- a. Two PRs: string types plus tokenizer first, then the `ffi.rs` paths.
+- b. One PR with everything and a single release.
+- c. Three PRs.
+
+**Answer: b.**
+
+## Q8. Header maintenance
+
+- a. Fix by hand and add Rust/Go layout tests.
+- b. Introduce cbindgen.
+- c. Fix by hand only, with no layout tests.
+
+**Answer: c.**
+
+## Q9. Communicating the embedding change
+
+- a. Flag it to product and support; they decide.
+- b. Draft a changelog entry or customer note.
+- c. No communication needed.
+
+**Answer: c.**

@@ -53,5 +53,5 @@ Add a Go test that runs a NUL-containing string through each helper under `GOEXP
 
 ## Done when
 
-- The new types exist in Rust, the header(s) and Go, with matching layout. A Rust test can assert `size_of`/`align_of`; the Go side can check `unsafe.Sizeof` against the C struct.
+- The new types exist in Rust, the header(s) and Go, with matching layout. Following Q8, layout is checked by review only, with no layout tests.
 - The helper unit tests pass, and `cargo clippy --all-features -- -Dwarnings` is clean.

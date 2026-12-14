@@ -2,7 +2,25 @@
 
 Files: `src/ffi.rs`, `gobindings/melody.h`, `gobindings/ffi.go`, `gobindings/options.go`, `gobindings/filter.go`, `gobindings/vision.go`.
 
-The ABI strategy for this phase (new `_v2` symbols, changes in place, or additive changes) is an open question. The field list below applies whichever is chosen. Unless noted, line numbers refer to `src/ffi.rs` and `gobindings/ffi.go` at commit `2068555`.
+## ABI strategy (Q4: additive)
+
+Every C function and struct below gets a `_v2` counterpart, and the existing ones are kept unchanged and marked deprecated.
+
+| Area | Existing (kept, deprecated) | New |
+|---|---|---|
+| Filter | `melody_filter_options_with_inclusive_stops`, `melody_filter_options_with_exclusive_stops`, `melody_filter_options_remove_token`, `melody_filter_write_decoded`, `melody_filter_flush_partials` | Each gets a `_v2` suffix and takes or returns the new string types |
+| Vision | `melody_parse_vision_generation`, `melody_parse_truncated_vision_generation` | Both get a `_v2` suffix |
+| Templating | `melody_render_cmd3`, `melody_render_cmd4`, `melody_render_cmd5` | `melody_render_cmd3_v2` / `cmd4_v2` / `cmd5_v2`, taking `CRenderCmd3OptionsV2` / `CRenderCmd4OptionsV2` |
+| Nested structs | `CMessage`, `CContent`, `CImage`, `CToolCall`, `CTool`, `CFilterCitation` (input) | A `...V2` counterpart for each one that carries a changed string field |
+| Output structs | (see `PLAN_04_ffi_outputs.md`) | `V2` counterparts plus matching `_v2` free functions |
+
+Ways to keep the duplication small:
+
+- **Rust:** the old and new C functions convert their C inputs into the same internal Rust types (`Vec<Message>`, `RenderOptions`, etc.) and call one shared implementation. Only the thin conversion layer is duplicated. Old functions keep reading `CStr::from_ptr` exactly as today, which deliberately preserves their legacy truncation.
+- **Header:** add the `V2` structs to `melody.h` in a clearly marked `/* v2: length-delimited strings */` section, and add a `/* deprecated: use *_v2 */` comment to the old declarations.
+- **Go:** switch every wrapper to the `_v2` symbols and keep the public Go API unchanged. Builder code that fills C structs (e.g. `ffi.go` 715–1056) changes from `C.CString` to the C-memory copy helper from Phase 1, writing into the `V2` structs.
+
+Unless noted, line numbers refer to `src/ffi.rs` and `gobindings/ffi.go` at commit `2068555`.
 
 ## Inputs that change from `const char*` to `MelodyStr`
 
@@ -60,5 +78,6 @@ Add one test that proves a NUL inside a document reaches the rendered prompt. Th
 
 ## Done when
 
-- No `CStr::from_ptr` remains on any user-controlled input in `src/ffi.rs`. Remaining uses are internal only and justified in the review.
+- No `_v2` function reads a user-controlled input with `CStr::from_ptr`. Deprecated functions keep their existing behaviour.
+- The Go bindings no longer call any deprecated symbol. Grep `gobindings/` for the old names to confirm.
 - The Go tests in Phase 5 cover NUL in a stop sequence, a decoded token, vision text, message content, a tool call argument and the preamble.

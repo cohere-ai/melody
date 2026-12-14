@@ -15,7 +15,7 @@
   - invalid UTF-8 bytes
   - a long text with a NUL past the truncation length
 
-  Also call the deprecated `encode` and assert its behaviour is unchanged (it still truncates; that is documented legacy behaviour).
+  Also call the deprecated `encode` and assert its behaviour is unchanged (it still truncates; that is documented legacy behaviour). Invalid UTF-8 must still produce an empty encoding through `encode_with_len` (Q5).
 - Tests in `src/ffi.rs` that call the extern functions directly with NUL inputs, and assert the outputs and `*_free` under Miri (if feasible) or at least ASan in CI (optional).
 
 ### Go (`make golang-bindings-test`, run in CI by `go-bindings-ci.yaml`)
@@ -34,25 +34,30 @@ Update `release/main.go` if the Go tokenizer API changes. The default plan is to
 ## Version and release
 
 - Bump `version` in `Cargo.toml` and update `Cargo.lock`, inside the PR, following the convention from #140, #152 and #165. Merging to `main` triggers `auto-release.yml`, which creates `vX.Y.Z` and in turn runs `go-lib-release.yml` (static libraries for 4 platforms) and `python-build-wheels.yml`.
-- The suggested version depends on the ABI-strategy question:
-  - purely additive symbols (old ones deprecated): `0.15.5`, or `0.16.0` to signal the new API surface;
-  - in-place changes to the `ffi.rs` structs: `0.16.0`, because C callers outside this repo would break. Go callers are unaffected once they are rebuilt together.
+- Version: **`0.16.0`**. The ABI is purely additive (Q4), but the new `_v2` / `_with_len` surface and the Go wrappers' behaviour change (NUL is no longer truncated) warrant a minor bump. Old C callers keep working.
 - Python wheels are rebuilt automatically. They are unaffected functionally.
 
 ## Downstream rollout (outside this repo; listed so nothing is missed)
 
-1. **Dory:** bump the melody Go module and the matching `libcohere_melody.a` (from the release tarball at `target/release/`).
+1. **blobheart (contains Dory):** bump **both** melody pins in the same PR:
+   - `go.mod`: `github.com/cohere-ai/melody v0.16.0`;
+   - `Makefile`: `MELODY_VERSION = v0.16.0`. The `${MELODY_LIBRARY_PATH}: Makefile` rule re-downloads the static library.
+
+   With additive symbols, a mismatch fails loudly at link time (new Go, old `.a`) or keeps working (old Go, new `.a`); it never silently corrupts memory. Still, check that the renovate PR updates both pins together. Both carry the same `depName`.
 2. **Rebuild and roll out every Embed v4 container** and the public API path.
 3. **Verify in staging:**
    - a single `"\x00hello"` input returns 200 with a non-zero vector;
    - a batch `["hello", "\x00hello"]` gives a non-zero second vector;
    - `"hello\x00world"` gives a different embedding from `"hello"`.
-4. **Communicate the behaviour change:** inputs with NULs will now produce different (correct) embeddings from before. Customers who stored embeddings of NUL-containing text since May 2023 have embeddings of the truncated text. Product and support should decide whether to announce this.
-5. Chat and generation services that use the templating and filter interfaces pick up the fix when they bump melody. No API change is expected for them.
+4. Chat and generation paths in blobheart (`go/dory/pkg/chat/templating/melody.go`, `go/pkg/lib/stream/melody_filter.go`, vision) pick up the fix through the same bump. No source changes are expected, because the public Go API is unchanged.
+5. No customer communication is planned (Q9).
 
 ## PR structure
 
-This depends on the PR-split open question. The default proposal:
+One PR on `jasonozuzu/pts-9549-fix-nul-truncation-at-the-melody` containing Phases 1–5 and the version bump (Q7). Suggested commit order, so it can be reviewed commit by commit:
 
-- **PR A:** Phase 1 and Phase 2 plus the version bump. This unblocks Embed v4 quickly.
-- **PR B:** Phases 3 and 4 plus a follow-up version bump.
+1. The `ffi_str` types and helpers, plus the header additions.
+2. Tokenizer `_with_len` symbols, panic safety, `tokenizers.h` drift fixes, the Go wrapper switch and tokenizer tests.
+3. `ffi.rs` `_v2` inputs (filter, vision, templating), the `melody.h` V2 structs and the Go switch.
+4. `ffi.rs` `_v2` outputs and free functions, the Go readers, and tests.
+5. The version bump to `0.16.0` and `Cargo.lock`.

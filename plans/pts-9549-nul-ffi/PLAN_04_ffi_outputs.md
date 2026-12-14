@@ -2,7 +2,15 @@
 
 Files: `src/ffi.rs`, `gobindings/melody.h`, `gobindings/ffi.go`, `gobindings/vision.go`.
 
-## Outputs that change from `char*` to `MelodyOwnedStr`
+Following Q4, these changes go only into the new `V2` output structs, returned by the `_v2` functions from Phase 3:
+
+- `CAggregatedResultResponseV2` (and its nested result, tool-call, parameter, citation and search-query structs);
+- `CRenderResultV2`;
+- `CVisionGenerationResponseV2`.
+
+Each gets its own `_v2` free function. The old structs and old free functions stay as they are.
+
+## Outputs that become `MelodyOwnedStr` in the V2 structs
 
 | C function | Struct.field | Rust line | Go line | Today, on NUL |
 |---|---|---|---|---|
@@ -14,7 +22,7 @@ Files: `src/ffi.rs`, `gobindings/melody.h`, `gobindings/ffi.go`, `gobindings/vis
 | filter write/flush | `CSearchQueryDelta.text` | 807 | 340 | Caught panic |
 | vision parse (both) | `CVisionSegment.text`, `CVisionElement.element_type` / `.description` / `.title` / `.html` | 1906, 1928–1932 | `vision.go` 119–153 | Silently `""` (`c_string_or_empty`, line 1870) |
 
-Every matching `*_free` function must free these fields with `ffi_str::free_owned` (using the stored length), not `CString::from_raw`.
+Every new `*_v2` free function must free these fields with `ffi_str::free_owned` (using the stored length), not `CString::from_raw`. Rendered prompts containing NUL are returned byte-for-byte (Q6).
 
 ## Error strings
 
@@ -30,5 +38,5 @@ Every matching `*_free` function must free these fields with `ffi_str::free_owne
 
 ## Done when
 
-- No `CString::new` remains on a data path in `src/ffi.rs`.
+- No `_v2` function builds a data field with `CString::new`.
 - Go tests show that a rendered prompt containing a NUL (from message content and from a document) comes back byte-for-byte, and that a filter fed a NUL-containing decoded token returns it in `Content` without an error.

@@ -8,7 +8,7 @@ The old symbols stay as deprecated wrappers (Q1).
 
 1. **`encode_with_len(ptr, message: MelodyStr, options: &EncodeOptions) -> Buffer`**
    - Reads the input with `ffi_str::as_bytes`. A null or empty input is encoded as `""`.
-   - UTF-8 handling depends on the answer to the open question about invalid UTF-8. Today invalid UTF-8 returns an empty `Buffer`, which callers can't tell apart from empty input.
+   - Invalid UTF-8 keeps today's behaviour and returns an empty encoding (Q5), via `str::from_utf8` on the full slice. Document it in the doc comment.
    - Wrap the body in `catch_unwind`. On panic, return an empty `Buffer` plus an error indicator (see "Buffer changes" below).
 2. **`decode_with_len(ptr, ids, len, skip_special_tokens) -> MelodyOwnedStr`**. Interior NULs are preserved. Free it with `melody_owned_str_free`.
 3. **Token strings in `Buffer.tokens`.** Today these are built with `CString::new(s).unwrap()`, which aborts the process if a token contains a NUL. Byte-level BPE (the Embed v4 tokenizer) maps NUL to a printable character, but WordPiece-style or character tokenizers can produce a raw `"\0"` token. Fix: `encode_with_len` returns tokens as an array of `MelodyOwnedStr` (a new field `token_strs` on a new `BufferV2`, or a parallel `token_lens: *mut usize`; see Buffer changes).
@@ -52,7 +52,7 @@ The Go code changes too: `uintVecToSlice` / `offsetVecToSlice` keep working, and
 
 - `Encode` and `EncodeWithOptions` call `C.encode_with_len` with the direct-argument `MelodyStr` (no `C.CString`) and read `BufferV2`. Tokens come from `C.GoStringN`.
 - `Decode` calls `C.decode_with_len` and uses `C.GoStringN` plus `melody_owned_str_free`.
-- **Public Go signatures stay the same**, so Dory only needs a version bump. The exception is anything decided under the invalid-UTF-8 question.
+- **Public Go signatures stay the same**, so blobheart and Dory only need a version bump. `BufferV2.error` is set only on a caught panic; the Go wrapper treats it like today's empty result and does not change its signature.
 - Keep the existing `len == 0 → nil` / `Encoding{}` behaviour for a truly empty encoding. After this fix, a NUL-only input is encoded as real tokens instead of being treated as empty.
 - `FromBytesWithTruncation`: pass `C.size_t(maxLen)`.
 

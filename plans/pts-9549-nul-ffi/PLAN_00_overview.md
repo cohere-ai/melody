@@ -22,15 +22,22 @@ Pass every user-controlled string across the C boundary as pointer plus byte len
 ## Non-goals
 
 - **Python binding (`src/python_ffi.rs`):** it uses Rust strings directly and is unaffected.
-- **Changing what NUL means downstream:** whether models should see NUL is a product question (see `OPEN_QUESTIONS.md`). The default is to pass it through faithfully.
-- **Generating headers with cbindgen:** worth doing, but tracked separately unless decided otherwise.
+- **Changing what NUL means downstream:** NUL is passed through faithfully (Q6).
+- **Generating headers with cbindgen, or adding layout tests** (Q8).
+- **Changing tokenizer behaviour for invalid UTF-8** (Q5).
+- **Removing the deprecated symbols:** that happens in a later release.
 
 ## Decisions so far
 
 See `ANSWERS_001.md`.
 
-- **Tokenizer:** add new length-aware symbols and keep the old ones as deprecated wrappers (Q1).
+- **All C interfaces are changed additively** (Q1, Q4). New length-aware symbols and structs (`*_with_len` for the tokenizer, `*_v2` for `ffi.rs`) are added; the old ones stay as deprecated wrappers over shared internals, and the Go wrappers switch to the new symbols. The reason: blobheart pins the Go module (`go.mod`) and the static library (`Makefile` `MELODY_VERSION`) separately. With additive symbols, a version mismatch either fails loudly at link time or keeps working, instead of silently corrupting memory.
 - **Scope:** the tokenizer plus every user-controlled string path in the templating, filter and vision C interfaces (Q2).
+- **Invalid UTF-8 in tokenizer input:** keep today's empty-encoding behaviour (Q5).
+- **NUL in rendered prompts:** pass it through byte-for-byte (Q6).
+- **Delivery:** one PR, one release (Q7).
+- **Headers:** fix the drift by hand; no layout tests, no cbindgen (Q8).
+- **Communication:** no customer communication for the embedding change (Q9).
 
 ## Chapters
 
