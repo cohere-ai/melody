@@ -105,10 +105,19 @@ Planning closed after round 2. The user confirmed the plan is ready to execute.
 - c. `_v2` suffix, following SQLite and Linux system calls.
 - d. A suffix now, then rename to plain names in 0.17.
 
-**Answer: b**, applied everywhere: functions use `_with_len` and structs use `WithLen`. The new tokenizer functions also get the `melody_tokenizer_` prefix (e.g. `melody_tokenizer_encode_with_len`).
+**Answer: b**, applied everywhere: functions use `_with_len` and structs use `WithLen`. (The tokenizer prefix was briefly adopted, then reversed in Q13.)
 
 Reasoning:
 
 - Readability for melody's own maintainers matters more than outside precedent; GLib recognition doesn't help a Rust/Go team.
 - `_v2` was rejected because it collides with the template names (`cmd4-v2`) and says nothing about what changed.
 - The accepted cost is the double `with` on two option setters, e.g. `melody_filter_options_with_inclusive_stops_with_len`.
+
+## Q13. Should the new tokenizer functions carry a `melody_tokenizer_` prefix?
+
+- a. Yes, e.g. `melody_tokenizer_encode_with_len`, to namespace against symbol clashes with other C libraries. The existing exports (`encode`, `decode`, `from_bytes`, `free_buffer`, ...) are generic.
+- b. No, keep them unprefixed like the existing tokenizer functions.
+
+**Answer: b.** The new functions are `encode_with_len`, `decode_with_len` and `free_buffer_with_len`, and the struct is `BufferWithLen`.
+
+Reasoning: no clash exists today (blobheart links no other tokenizer or cgo library), and keeping the prefix out keeps the PR focused and `tokenizers.h` consistent.
