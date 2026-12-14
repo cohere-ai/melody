@@ -1,0 +1,62 @@
+# Phase 2: Tokenizer C interface (the Embed v4 fix)
+
+Files: `src/tokenizers.rs`, `gobindings/tokenizers/tokenizers.h`, `gobindings/tokenizers/tokenizer.go`, `release/main.go`.
+
+## Rust: new symbols
+
+The old symbols stay as deprecated wrappers (Q1).
+
+1. **`encode_with_len(ptr, message: MelodyStr, options: &EncodeOptions) -> Buffer`**
+   - Reads the input with `ffi_str::as_bytes`. A null or empty input is encoded as `""`.
+   - UTF-8 handling depends on the answer to the open question about invalid UTF-8. Today invalid UTF-8 returns an empty `Buffer`, which callers can't tell apart from empty input.
+   - Wrap the body in `catch_unwind`. On panic, return an empty `Buffer` plus an error indicator (see "Buffer changes" below).
+2. **`decode_with_len(ptr, ids, len, skip_special_tokens) -> MelodyOwnedStr`**. Interior NULs are preserved. Free it with `melody_owned_str_free`.
+3. **Token strings in `Buffer.tokens`.** Today these are built with `CString::new(s).unwrap()`, which aborts the process if a token contains a NUL. Byte-level BPE (the Embed v4 tokenizer) maps NUL to a printable character, but WordPiece-style or character tokenizers can produce a raw `"\0"` token. Fix: `encode_with_len` returns tokens as an array of `MelodyOwnedStr` (a new field `token_strs` on a new `BufferV2`, or a parallel `token_lens: *mut usize`; see Buffer changes).
+4. **The old `encode` / `decode`** become thin wrappers: `encode` calls `encode_with_len` with a `MelodyStr` built from `CStr::from_ptr(...).to_bytes()`, so its behaviour is unchanged. Mark both `#[deprecated]` in the doc comments and the header. Keep their exact signatures.
+5. **Panic safety for all tokenizer C functions.** `from_bytes`, `from_bytes_with_truncation` (which calls `panic!` on an invalid direction), `from_file` and `vocab_size` currently abort the process on panic. Wrap them in `catch_unwind` and return null or 0 on failure. Go's `FromBytes` already returns an `error`, so it can start reporting a null tokenizer as a real error.
+
+## Buffer changes
+
+The current `Buffer` can't report errors or token lengths. The proposed new struct is used only by the new symbols:
+
+```c
+struct BufferV2 {
+  uint32_t *ids;
+  uint32_t *type_ids;
+  uint32_t *special_tokens_mask;
+  uint32_t *attention_mask;
+  struct MelodyOwnedStr *tokens;  /* len entries */
+  size_t *offsets;                /* 2 * len entries */
+  size_t len;
+  struct MelodyOwnedStr error;    /* ptr == NULL on success */
+};
+void free_buffer_v2(struct BufferV2 buf);
+```
+
+`free_buffer_v2` frees each token with `ffi_str::free_owned`, then the token array, then `error`.
+
+## Header drift to fix in `tokenizers.h`
+
+These are existing mismatches between the header and Rust:
+
+| Item | Header | Rust | Fix |
+|---|---|---|---|
+| `Buffer.tokens` | `char *` | `*mut *mut c_char` | `char **` |
+| `Buffer.len` | `uint32_t` | `usize` | `size_t`. It works today only because the machine is little-endian and padding makes the sizes match. |
+| `from_bytes_with_truncation` `max_len` | `uint32_t` | `usize` | `size_t`. Go passes a 32-bit value into a 64-bit argument, so the upper register bits aren't guaranteed to be zero. |
+| `EncodeOptions.add_special_token` | singular | `add_special_tokens` | Cosmetic, but rename for clarity. Field order and layout already match. |
+
+The Go code changes too: `uintVecToSlice` / `offsetVecToSlice` keep working, and `res.len` becomes `C.size_t`.
+
+## Go wrapper (`tokenizer.go`)
+
+- `Encode` and `EncodeWithOptions` call `C.encode_with_len` with the direct-argument `MelodyStr` (no `C.CString`) and read `BufferV2`. Tokens come from `C.GoStringN`.
+- `Decode` calls `C.decode_with_len` and uses `C.GoStringN` plus `melody_owned_str_free`.
+- **Public Go signatures stay the same**, so Dory only needs a version bump. The exception is anything decided under the invalid-UTF-8 question.
+- Keep the existing `len == 0 → nil` / `Encoding{}` behaviour for a truly empty encoding. After this fix, a NUL-only input is encoded as real tokens instead of being treated as empty.
+- `FromBytesWithTruncation`: pass `C.size_t(maxLen)`.
+
+## Done when
+
+- Go tests in a new `gobindings/tokenizers/tokenizer_test.go` (see Phase 5) show that `"\x00abc"`, `"ab\x00c"`, `"abc\x00"` and `"\x00"` encode to the same IDs as a pure-Rust `Tokenizer::encode` on the same input, and that `Decode(Encode(s))` round-trips NULs on a tokenizer that preserves them.
+- `release/main.go` still builds and runs.
