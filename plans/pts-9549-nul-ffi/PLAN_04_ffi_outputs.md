@@ -34,7 +34,7 @@ Every new `*_with_len` free function must free these fields with `ffi_str::free_
 ## Go readers
 
 - Replace `C.GoString(x)` with a helper `goStringOwned(C.struct_MelodyOwnedStr) string` that uses `C.GoStringN`.
-- Keep today's nil/empty semantics where Go distinguishes them. For example, `cResult.content != nil` currently decides whether `Content` is set; it becomes `ptr != NULL`.
+- Keep today's nil/empty semantics where Go distinguishes them. For example, `cResult.content != nil` currently decides whether `Content` is set; it becomes `ptr != NULL`. This works because Rust emits NULL only for absent fields (`owned_opt(None)`); an empty-but-present string has a non-null `ptr` with `len` 0 (Phase 1).
 
 ## Done when
 

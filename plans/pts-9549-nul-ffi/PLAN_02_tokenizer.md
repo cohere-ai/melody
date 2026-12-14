@@ -6,13 +6,13 @@ Files: `src/tokenizers.rs`, `gobindings/tokenizers/tokenizers.h`, `gobindings/to
 
 The old symbols stay as deprecated wrappers (Q1).
 
-1. **`encode_with_len(ptr, message: MelodyStr, options: &EncodeOptions) -> Buffer`**
+1. **`encode_with_len(ptr, message: MelodyStr, options: &EncodeOptions) -> BufferWithLen`**
    - Reads the input with `ffi_str::as_bytes`. A null or empty input is encoded as `""`.
    - Invalid UTF-8 keeps today's behaviour and returns an empty encoding (Q5), via `str::from_utf8` on the full slice. Document it in the doc comment.
-   - Wrap the body in `catch_unwind`. On panic, return an empty `Buffer` plus an error indicator (see "Buffer changes" below).
+   - Wrap the body in `catch_unwind`. On panic, return an empty `BufferWithLen` with `error` set (see "Buffer changes" below).
 2. **`decode_with_len(ptr, ids, len, skip_special_tokens) -> MelodyOwnedStr`**. Interior NULs are preserved. Free it with `melody_owned_str_free`.
-3. **Token strings in `Buffer.tokens`.** Today these are built with `CString::new(s).unwrap()`, which aborts the process if a token contains a NUL. Byte-level BPE (the Embed v4 tokenizer) maps NUL to a printable character, but WordPiece-style or character tokenizers can produce a raw `"\0"` token. Fix: `encode_with_len` returns tokens as an array of `MelodyOwnedStr` (a new field `token_strs` on a new `BufferWithLen`, or a parallel `token_lens: *mut usize`; see Buffer changes).
-4. **The old `encode` / `decode`** become thin wrappers: `encode` calls `encode_with_len` with a `MelodyStr` built from `CStr::from_ptr(...).to_bytes()`, so its behaviour is unchanged. Mark both `#[deprecated]` in the doc comments and the header. Keep their exact signatures.
+3. **Token strings in `Buffer.tokens`.** Today these are built with `CString::new(s).unwrap()`, which aborts the process if a token contains a NUL. Byte-level BPE (the Embed v4 tokenizer) maps NUL to a printable character, but WordPiece-style or character tokenizers can produce a raw `"\0"` token. Fix: `encode_with_len` returns tokens as an array of `MelodyOwnedStr` in `BufferWithLen.tokens` (see Buffer changes).
+4. **The old `encode` / `decode`** become thin wrappers over a shared internal `fn encode_impl(&Tokenizer, &str, &EncodeOptions) -> Encoding` / `fn decode_impl(...) -> String`. They are not wrappers over the new C functions, because the output struct types differ. The old `encode` keeps reading its input with `CStr::from_ptr` (legacy truncation preserved), builds the old `Buffer` exactly as today, and keeps its `CString::new(...).unwrap()` token path. The old `decode` keeps returning NULL when the output contains a NUL. Their behaviour is unchanged. Mark both `#[deprecated]` in the doc comments and the header. Keep their exact signatures.
 5. **Panic safety for all tokenizer C functions.** `from_bytes`, `from_bytes_with_truncation` (which calls `panic!` on an invalid direction), `from_file` and `vocab_size` currently abort the process on panic. Wrap them in `catch_unwind` and return null or 0 on failure. Go's `FromBytes`, `FromBytesWithTruncation` and `FromFile` return a non-nil `error` when Rust returns NULL (Q11). Their signatures already include `error`.
 
 ## Buffer changes

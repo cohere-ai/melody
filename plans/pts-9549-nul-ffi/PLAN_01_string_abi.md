@@ -2,7 +2,9 @@
 
 Every later phase depends on these types and helpers, so this phase lands first.
 
-## C types (add to both hand-written headers, or to a shared header both include)
+## C types (declared in both hand-written headers)
+
+Declare the two structs, with identical definitions, in both `gobindings/melody.h` and `gobindings/tokenizers/tokenizers.h`. The headers are compiled by separate Go packages (`gobindings` and `gobindings/tokenizers`), so they never appear in the same C translation unit and the duplicate definitions can't conflict. A shared header would need an extra include path in both cgo preambles for no benefit. Add a comment beside each copy pointing at the other, so they are changed together.
 
 ```c
 /* Borrowed, read-only bytes. ptr == NULL means "absent"; len == 0 with
@@ -12,7 +14,9 @@ struct MelodyStr {
   size_t len;
 };
 
-/* Rust-allocated bytes. Must be freed by Rust using len (never strlen). */
+/* Rust-allocated bytes. Must be freed by Rust using len (never strlen).
+ * ptr == NULL means "absent"; an empty-but-present string has a non-NULL
+ * ptr and len == 0. */
 struct MelodyOwnedStr {
   uint8_t *ptr;
   size_t len;
@@ -29,13 +33,14 @@ Both are passed by value, which is two machine words.
   - returns `Some(&[])` when `len == 0`, without calling `slice::from_raw_parts` on a dangling or null pointer;
   - otherwise returns `Some(slice::from_raw_parts(ptr, len))`.
 - `unsafe fn to_str_lossy(s) -> Option<Cow<str>>` and `unsafe fn to_str_strict(s) -> Option<Result<&str, Utf8Error>>`. Each call site keeps the UTF-8 behaviour it has today: `to_string_lossy` sites stay lossy, and `to_str` sites stay strict.
-- `fn owned(s: String) -> MelodyOwnedStr`: `into_bytes().into_boxed_slice()`, then `Box::into_raw`, recording `len`. An empty string gets a non-null dangling pointer with `len` 0, or `ptr = NULL` with `len = 0`; pick one and document it. NULL is preferred so Go can test it cheaply.
-- `unsafe fn free_owned(s: MelodyOwnedStr)`: rebuilds the `Box<[u8]>` from `slice_from_raw_parts_mut(ptr, len)`. **It must never use `CString::from_raw`**, because that frees with a `strlen`-derived size, which is undefined behaviour once the data contains NULs.
+- `fn owned(s: String) -> MelodyOwnedStr`: `into_bytes().into_boxed_slice()`, then `Box::into_raw`, recording `len`. An empty string naturally gets Rust's non-null dangling pointer with `len` 0. That is "present and empty", and freeing it with `free_owned` is valid.
+- `fn owned_opt(s: Option<String>) -> MelodyOwnedStr`: `None` becomes `{ ptr: NULL, len: 0 }` ("absent"), and `Some(s)` becomes `owned(s)`. Use it for every output field that is optional today (where the current code emits a NULL `char*`). NULL is reserved for "absent" and is never used for an empty string, so Go can keep telling the two apart.
+- `unsafe fn free_owned(s: MelodyOwnedStr)`: no-op when `ptr` is NULL; otherwise rebuilds the `Box<[u8]>` from `slice_from_raw_parts_mut(ptr, len)`. **It must never use `CString::from_raw`**, because that frees with a `strlen`-derived size, which is undefined behaviour once the data contains NULs.
 - `#[unsafe(no_mangle)] extern "C" fn melody_owned_str_free(s: MelodyOwnedStr)` for standalone outputs such as the tokenizer's decode result.
 - Unit tests:
   - a round trip of a string containing NULs at the start, middle and end;
-  - the empty string;
-  - an absent (null) string;
+  - the empty string: `owned("")` has a non-null `ptr` and `len` 0, and frees cleanly;
+  - an absent string: `owned_opt(None)` has a NULL `ptr`, and `free_owned` on it is a no-op;
   - an invalid UTF-8 input on both the lossy and the strict path.
 
 ## Go (`gobindings/internal/cstr` or unexported helpers per package)
