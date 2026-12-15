@@ -95,9 +95,25 @@ func TestTemplating_RenderCMD3_DirCases_Jinja(t *testing.T) {
 			opts.UseJinja = true
 			got, err := RenderCMD3(opts)
 			require.NoError(t, err)
-			require.Equal(t, tc.output, got)
+			require.Equal(t, cmd3V1JinjaExpected(opts, tc.output), got)
 		})
 	}
+}
+
+// cmd3V1JinjaExpected adjusts a liquid fixture for the cmd3-v1 jinja template, which,
+// unlike the liquid template, opens the response ahead of any response prefix when
+// there are no tools and reasoning is not enabled.
+func cmd3V1JinjaExpected(opts RenderCmd3Options, liquidOutput string) string {
+	reasoningEnabled := opts.ReasoningType != nil && *opts.ReasoningType == ReasoningTypeEnabled
+	if opts.TemplateJinja != "" || len(opts.AvailableTools) > 0 || reasoningEnabled {
+		return liquidOutput
+	}
+	prefixLen := 0
+	if opts.ResponsePrefix != nil {
+		prefixLen = len(*opts.ResponsePrefix)
+	}
+	split := len(liquidOutput) - prefixLen
+	return liquidOutput[:split] + "<|START_RESPONSE|>" + liquidOutput[split:]
 }
 
 func TestTemplating_RenderCMD4_DirCases_Jinja(t *testing.T) {
