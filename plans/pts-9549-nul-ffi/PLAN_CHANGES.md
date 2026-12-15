@@ -36,7 +36,7 @@ The plan's suggestion to stop including user content in panic messages therefore
 ## Tokenizer (Phase 2)
 
 - The Go `Encode`/`EncodeWithOptions` now free the buffer even when it is empty. Previously an empty `Buffer` was never freed, a small leak.
-- `FromFile` detects failure through the NULL return rather than cgo's errno, which was never set reliably.
+- Q11 is reverted to keep the change additive: the construction functions (`from_bytes`, `from_bytes_with_truncation`, `from_file`, `vocab_size`) still abort on failure, and the Go `From*` wrappers are unchanged.
 - The Rust NUL test checks only that NUL encodes to at least one token without special tokens. The multilingual tokenizer adds BOS only, so the original "two special tokens" assumption was wrong.
 
 ## Not done (optional in the plan)

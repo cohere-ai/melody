@@ -53,7 +53,6 @@ typedef struct BufferWithLen {
   size_t len;
 } BufferWithLen;
 
-/* Construction functions return NULL on failure. */
 void *from_bytes(const uint8_t *config, uint32_t len, const struct TokenizerOptions *options);
 
 void *from_bytes_with_truncation(const uint8_t *config, uint32_t len, size_t max_len, uint8_t direction);

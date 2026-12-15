@@ -81,22 +81,6 @@ func TestEncodeEmpty(t *testing.T) {
 	}
 }
 
-func TestConstructionErrors(t *testing.T) {
-	if _, err := FromBytes([]byte("not json")); err == nil {
-		t.Error("FromBytes: expected error for invalid JSON")
-	}
-	data, err := os.ReadFile(multilingualPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := FromBytesWithTruncation(data, 8, TruncationDirection(7)); err == nil {
-		t.Error("FromBytesWithTruncation: expected error for invalid direction")
-	}
-	if _, err := FromFile("/nonexistent/tokenizer.json"); err == nil {
-		t.Error("FromFile: expected error for missing file")
-	}
-}
-
 func TestFromBytesWithTruncationKeepsTextAfterNUL(t *testing.T) {
 	data, err := os.ReadFile(multilingualPath)
 	if err != nil {

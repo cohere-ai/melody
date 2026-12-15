@@ -11,7 +11,6 @@ import "C"
 
 // NOTE: There should be NO space between the comments and the `import "C"` line.
 import (
-	"errors"
 	"io"
 	"unsafe"
 )
@@ -50,26 +49,20 @@ func FromBytes(data []byte, opts ...TokenizerOption) (*Tokenizer, error) {
 		opt(allOpts)
 	}
 	tokenizer := C.from_bytes((*C.uchar)(unsafe.Pointer(&data[0])), C.uint(len(data)), (*C.struct_TokenizerOptions)(unsafe.Pointer(allOpts)))
-	if tokenizer == nil {
-		return nil, errors.New("tokenizers: failed to load tokenizer from bytes")
-	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }
 
 func FromBytesWithTruncation(data []byte, maxLen uint32, dir TruncationDirection) (*Tokenizer, error) {
 	tokenizer := C.from_bytes_with_truncation((*C.uchar)(unsafe.Pointer(&data[0])), C.uint(len(data)), C.size_t(maxLen), C.uchar(dir))
-	if tokenizer == nil {
-		return nil, errors.New("tokenizers: failed to load tokenizer from bytes with truncation")
-	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }
 
 func FromFile(path string) (*Tokenizer, error) {
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
-	tokenizer := C.from_file(cPath)
-	if tokenizer == nil {
-		return nil, errors.New("tokenizers: failed to load tokenizer from file " + path)
+	tokenizer, err := C.from_file(cPath)
+	if err != nil {
+		return nil, err
 	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }

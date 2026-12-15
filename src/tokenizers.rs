@@ -1,6 +1,5 @@
 use crate::ffi_str::MelodyStr;
 use std::ffi::CStr;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::ptr;
 use tokenizers::tokenizer::{Encoding, Tokenizer};
@@ -61,13 +60,13 @@ pub struct BufferWithLen {
 ///
 /// # Returns
 ///
-/// Pointer to the created `Tokenizer` instance, or null if the bytes don't
-/// contain a valid tokenizer configuration. Must be freed with `free_tokenizer`.
+/// Pointer to the created `Tokenizer` instance. Must be freed with `free_tokenizer`.
 ///
 /// # Safety
 ///
 /// - `bytes` must point to valid memory of at least `len` bytes
 /// - The returned pointer must be freed with `free_tokenizer`
+/// - Panics if the bytes don't contain a valid tokenizer configuration
 #[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn from_bytes(
@@ -75,18 +74,12 @@ pub unsafe extern "C" fn from_bytes(
     len: u32,
     opts: &TokenizerOptions,
 ) -> *mut Tokenizer {
-    catch_unwind(AssertUnwindSafe(|| {
-        let bytes_slice = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
-        let mut tokenizer = Tokenizer::from_bytes(bytes_slice).expect("failed to create tokenizer");
-        tokenizer.set_encode_special_tokens(opts.encode_special_tokens);
-        Box::into_raw(Box::new(tokenizer))
-    }))
-    .unwrap_or(ptr::null_mut())
+    let bytes_slice = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
+    let mut tokenizer = Tokenizer::from_bytes(bytes_slice).expect("failed to create tokenizer");
+    tokenizer.set_encode_special_tokens(opts.encode_special_tokens);
+    Box::into_raw(Box::new(tokenizer))
 }
 
-/// Returns null if the configuration is invalid or `dir` is not 0 (left) or
-/// 1 (right).
-///
 /// TODO merge with `from_bytes` and pass truncation params as an argument to `TokenizerOptions`
 #[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
@@ -96,25 +89,22 @@ pub unsafe extern "C" fn from_bytes_with_truncation(
     max_len: usize,
     dir: u8,
 ) -> *mut Tokenizer {
-    catch_unwind(AssertUnwindSafe(|| {
-        let bytes_slice = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
-        let tokenizer: Tokenizer = Tokenizer::from_bytes(bytes_slice)
-            .expect("failed to create tokenizer")
-            .with_truncation(Some(tokenizers::tokenizer::TruncationParams {
-                max_length: max_len,
-                direction: match dir {
-                    0 => tokenizers::tokenizer::TruncationDirection::Left,
-                    1 => tokenizers::tokenizer::TruncationDirection::Right,
-                    _ => panic!("invalid truncation direction"),
-                },
-                ..Default::default()
-            }))
-            .unwrap()
-            .to_owned()
-            .into();
-        Box::into_raw(Box::new(tokenizer))
-    }))
-    .unwrap_or(ptr::null_mut())
+    let bytes_slice = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
+    let tokenizer: Tokenizer = Tokenizer::from_bytes(bytes_slice)
+        .expect("failed to create tokenizer")
+        .with_truncation(Some(tokenizers::tokenizer::TruncationParams {
+            max_length: max_len,
+            direction: match dir {
+                0 => tokenizers::tokenizer::TruncationDirection::Left,
+                1 => tokenizers::tokenizer::TruncationDirection::Right,
+                _ => panic!("invalid truncation direction"),
+            },
+            ..Default::default()
+        }))
+        .unwrap()
+        .to_owned()
+        .into();
+    Box::into_raw(Box::new(tokenizer))
 }
 
 /// Creates a tokenizer from a file path.
@@ -137,19 +127,16 @@ pub unsafe extern "C" fn from_bytes_with_truncation(
 #[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn from_file(config: *const libc::c_char) -> *mut libc::c_void {
-    catch_unwind(AssertUnwindSafe(|| {
-        let config_cstr = unsafe { CStr::from_ptr(config) };
-        let config = config_cstr.to_str().unwrap();
-        let config = PathBuf::from(config);
-        match Tokenizer::from_file(config) {
-            Ok(tokenizer) => {
-                let ptr = Box::into_raw(Box::new(tokenizer));
-                ptr.cast()
-            }
-            Err(_) => ptr::null_mut(),
+    let config_cstr = unsafe { CStr::from_ptr(config) };
+    let config = config_cstr.to_str().unwrap();
+    let config = PathBuf::from(config);
+    match Tokenizer::from_file(config) {
+        Ok(tokenizer) => {
+            let ptr = Box::into_raw(Box::new(tokenizer));
+            ptr.cast()
         }
-    }))
-    .unwrap_or(ptr::null_mut())
+        Err(_) => ptr::null_mut(),
+    }
 }
 
 /// Options controlling what information is returned from encoding.
@@ -474,7 +461,7 @@ pub unsafe extern "C" fn decode_with_len(
 ///
 /// # Returns
 ///
-/// The vocabulary size as a u32, or 0 if it cannot be determined
+/// The vocabulary size as a u32
 ///
 /// # Safety
 ///
@@ -482,11 +469,14 @@ pub unsafe extern "C" fn decode_with_len(
 #[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vocab_size(ptr: *mut libc::c_void) -> u32 {
-    catch_unwind(AssertUnwindSafe(|| {
-        let tokenizer = unsafe { tokenizer_ref(ptr) };
-        u32::try_from(tokenizer.get_vocab_size(true)).unwrap()
-    }))
-    .unwrap_or(0)
+    let tokenizer: &Tokenizer;
+    unsafe {
+        tokenizer = ptr
+            .cast::<Tokenizer>()
+            .as_ref()
+            .expect("failed to cast tokenizer");
+    }
+    u32::try_from(tokenizer.get_vocab_size(true)).unwrap()
 }
 
 /// Frees a tokenizer instance.
@@ -804,23 +794,6 @@ mod tests {
             assert_matches(&buf, &expected);
             free_buffer_with_len(buf);
             free_tokenizer(ptr.cast());
-        }
-    }
-
-    #[test]
-    fn construction_failures_return_null() {
-        let config = std::fs::read(TOKENIZER_PATH).unwrap();
-        let config_len = u32::try_from(config.len()).unwrap();
-        let invalid = b"not a tokenizer";
-        let opts = TokenizerOptions {
-            encode_special_tokens: false,
-        };
-        unsafe {
-            assert!(from_bytes(invalid.as_ptr(), 15, &opts).is_null());
-            assert!(from_bytes_with_truncation(invalid.as_ptr(), 15, 16, 1).is_null());
-            assert!(from_bytes_with_truncation(config.as_ptr(), config_len, 16, 7).is_null());
-            assert!(from_file(c"/nonexistent/tokenizer.json".as_ptr()).is_null());
-            assert_eq!(vocab_size(ptr::null_mut()), 0);
         }
     }
 }
