@@ -15,7 +15,7 @@
   - invalid UTF-8 bytes
   - a long text with a NUL past the truncation length
 
-  Also call the deprecated `encode` and assert its behaviour is unchanged (it still truncates; that is documented legacy behaviour). Invalid UTF-8 must still produce an empty encoding through `encode_with_len` (Q5).
+  Invalid UTF-8 must still produce an empty encoding through `encode_with_len` (Q5).
 - Tests in `src/ffi.rs` that call the extern functions directly with NUL inputs, and assert the outputs and `*_free` under Miri (if feasible) or at least ASan in CI (optional).
 
 ### Go (`make golang-bindings-test`, run in CI by `go-bindings-ci.yaml`)
