@@ -152,3 +152,10 @@ Reasoning: no clash exists today (blobheart links no other tokenizer or cgo libr
 - c. All four.
 
 **Answer: a.** The other three are harmless at runtime and sit on the deprecated `Buffer`, so fixing them is churn. `max_len` stays in active use (the Embed truncation path) and the fix is one line.
+
+## Q18. Should the `CToolCall.parameters` (header) vs `parameters_json` (Rust) mismatch in `melody.h` be fixed?
+
+- a. Leave the old struct alone, and name the field `parameters_json` in the new `CToolCallWithLen` on both sides.
+- b. Also rename the old header field (which needs a Go change, for no runtime benefit).
+
+**Answer: a.**

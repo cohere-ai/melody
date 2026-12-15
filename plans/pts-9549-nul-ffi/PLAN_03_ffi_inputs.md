@@ -72,9 +72,9 @@ These JSON fields already survive NUL: Go's JSON encoders escape NUL as `\u0000`
 
 Add one test that proves a NUL inside a document reaches the rendered prompt. This depends on Phase 4 for the output side.
 
-## Header drift to fix
+## Field naming in `CToolCallWithLen`
 
-`melody.h` calls the field `CToolCall.parameters`, while Rust calls it `parameters_json`. The layout matches, so this is a rename for clarity only.
+`melody.h` calls the third field of the old `CToolCall` `parameters`, while Rust calls it `parameters_json`. Fields are matched by position, so this is harmless, and the old struct is left untouched (Q18). The new `CToolCallWithLen` names the field `parameters_json` in both the header and Rust, so the mismatch doesn't carry over into the new code.
 
 ## Done when
 
