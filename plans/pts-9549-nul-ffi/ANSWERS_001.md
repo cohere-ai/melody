@@ -135,4 +135,4 @@ Reasoning: no clash exists today (blobheart links no other tokenizer or cgo libr
 - b. Option a, plus blobheart detects "non-empty input, no tokens" and returns a clear 400.
 - c. Add an `error` field plus a new error-returning Go method (e.g. `EncodeE`), and switch blobheart to it.
 
-**Answer: b.** The `error` field is dropped: Go's `Encode` has no error return, so the wrapper would discard it anyway. `BufferWithLen` differs from `Buffer` only in its token strings (`MelodyStr`) and its `len` (`size_t`). The blobheart check is a follow-up PR (`PLAN_05`, rollout step 6).
+**Answer: a.** The user first chose b, then dropped the blobheart follow-up. The `error` field is dropped: Go's `Encode` has no error return, so the wrapper would discard it anyway. `BufferWithLen` differs from `Buffer` only in its token strings (`MelodyStr`) and its `len` (`size_t`).

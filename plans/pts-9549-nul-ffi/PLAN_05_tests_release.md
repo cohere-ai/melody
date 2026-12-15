@@ -51,8 +51,7 @@ Update `release/main.go` if the Go tokenizer API changes. The default plan is to
    - `"hello\x00world"` gives a different embedding from `"hello"`.
 4. Chat and generation paths in blobheart (`go/dory/pkg/chat/templating/melody.go`, `go/pkg/lib/stream/melody_filter.go`, vision) pick up the fix through the same bump. No source changes are expected, because the public Go API is unchanged.
 5. No customer communication is planned (Q9).
-6. **blobheart follow-up (Q15):** in `go/pkg/tokenizers/hf_tokenizer.go`, return a clear error (surfaced as a 400 such as "tokenization failed") when the input text is non-empty but the encoding has no tokens. This makes the remaining silent-empty cases loud (invalid UTF-8, a caught tokenizer panic) without changing melody's Go API. It is a separate blobheart PR and can ship alongside the melody bump.
-7. Open a follow-up Linear ticket to remove the deprecated symbols and structs in the first minor release after blobheart is on `0.16.x` (Q10).
+6. Open a follow-up Linear ticket to remove the deprecated symbols and structs in the first minor release after blobheart is on `0.16.x` (Q10).
 
 ## PR structure
 
