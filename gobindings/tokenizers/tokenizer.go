@@ -11,6 +11,7 @@ import "C"
 
 // NOTE: There should be NO space between the comments and the `import "C"` line.
 import (
+	"fmt"
 	"io"
 	"unsafe"
 )
@@ -60,9 +61,11 @@ func FromBytesWithTruncation(data []byte, maxLen uint32, dir TruncationDirection
 func FromFile(path string) (*Tokenizer, error) {
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
-	tokenizer, err := C.from_file(cPath)
-	if err != nil {
-		return nil, err
+	// from_file signals failure with a null pointer; errno is not meaningful here,
+	// since the Rust code can leave it set on success.
+	tokenizer := C.from_file(cPath)
+	if tokenizer == nil {
+		return nil, fmt.Errorf("failed to load tokenizer from %q", path)
 	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }
