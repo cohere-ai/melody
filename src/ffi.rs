@@ -16,12 +16,25 @@
 //! - `CVisionGenerationResponse` returned by `melody_parse_vision_generation`: **Caller owns**, must call `melody_vision_generation_free`
 //! - Pointers passed as arguments: **Caller retains ownership**, must remain valid for call duration
 //!
+//! # String representations
+//!
+//! Every function and struct that carries user-controlled text exists in two
+//! forms. The original ones use NUL-terminated `char*` strings and are
+//! deprecated: a NUL inside the text silently truncates it. The `_with_len` /
+//! `WithLen` ones use length-delimited [`MelodyStr`] strings, which may contain
+//! NUL, and must be released with the matching `_with_len` free function.
+//!
+//! The Rust structs are generic over the string type ([`InputStr`] for
+//! caller-owned inputs, [`OutputStr`] for melody-owned outputs), so both forms
+//! share one implementation. Error messages stay `char*` in both forms.
+//!
 //! # Thread Safety
 //!
 //! Filter instances are NOT thread-safe. Each filter must be used by only one
 //! thread at a time, or protected by external synchronization.
 //!
 
+use crate::ffi_str::MelodyStr;
 use crate::parsing::FilterAggregatedResult;
 use crate::parsing::types::{FilterCitation, Source};
 use crate::parsing::{
@@ -36,10 +49,144 @@ use crate::templating::{
     RenderCmd3Options, RenderCmd4Options, render_cmd3, render_cmd4, render_cmd5,
 };
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
+use std::ptr;
 use std::slice;
+use std::str::Utf8Error;
+
+// ============================================================================
+// String representations
+// ============================================================================
+
+/// A string in a caller-owned argument or option struct.
+pub trait InputStr: Copy {
+    /// Returns the bytes, or `None` if the string is absent (null).
+    ///
+    /// # Safety
+    ///
+    /// A `char*` must be null or point to a NUL-terminated string; a
+    /// [`MelodyStr`] must satisfy [`MelodyStr::as_bytes`]. Either must stay
+    /// valid for `'a`.
+    unsafe fn bytes<'a>(self) -> Option<&'a [u8]>;
+}
+
+impl InputStr for *const c_char {
+    unsafe fn bytes<'a>(self) -> Option<&'a [u8]> {
+        if self.is_null() {
+            None
+        } else {
+            Some(unsafe { CStr::from_ptr(self) }.to_bytes())
+        }
+    }
+}
+
+impl InputStr for MelodyStr {
+    unsafe fn bytes<'a>(self) -> Option<&'a [u8]> {
+        unsafe { self.as_bytes() }
+    }
+}
+
+/// A string melody allocates for a result struct.
+pub trait OutputStr: Copy {
+    /// The absent (null) value.
+    const ABSENT: Self;
+
+    /// Allocates `s`, or returns `None` if this representation cannot hold it
+    /// (a `char*` cannot hold NUL).
+    fn try_new(s: String) -> Option<Self>;
+
+    /// Releases a string created by [`OutputStr::try_new`]. Does nothing if
+    /// the string is absent.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be absent or come from [`OutputStr::try_new`], and must not
+    /// be used afterwards.
+    unsafe fn free(self);
+}
+
+impl OutputStr for *mut c_char {
+    const ABSENT: Self = ptr::null_mut();
+
+    fn try_new(s: String) -> Option<Self> {
+        CString::new(s).ok().map(CString::into_raw)
+    }
+
+    unsafe fn free(self) {
+        if !self.is_null() {
+            drop(unsafe { CString::from_raw(self) });
+        }
+    }
+}
+
+impl OutputStr for MelodyStr {
+    const ABSENT: Self = MelodyStr::ABSENT;
+
+    fn try_new(s: String) -> Option<Self> {
+        Some(MelodyStr::from_string(s))
+    }
+
+    unsafe fn free(self) {
+        unsafe { MelodyStr::free(self) };
+    }
+}
+
+/// Reads an input as text, replacing invalid UTF-8 with U+FFFD.
+unsafe fn lossy<S: InputStr>(s: S) -> Option<String> {
+    unsafe { s.bytes() }.map(|b| String::from_utf8_lossy(b).into_owned())
+}
+
+/// Reads an input as UTF-8 text.
+unsafe fn strict<'a, S: InputStr>(s: S) -> Option<Result<&'a str, Utf8Error>> {
+    unsafe { s.bytes() }.map(std::str::from_utf8)
+}
+
+/// Allocates an output string. Panics if a `char*` output would contain NUL;
+/// the panic is caught at the FFI boundary and returned as an error.
+fn out_str<S: OutputStr>(s: String) -> S {
+    S::try_new(s).expect("output string contained a NUL byte")
+}
+
+fn out_opt_str<S: OutputStr>(s: Option<String>) -> S {
+    s.map_or(S::ABSENT, out_str)
+}
+
+/// Allocates an error message, escaping NUL so the message is never lost.
+fn error_c_string(msg: &str) -> *mut c_char {
+    CString::new(msg.replace('\0', "\\0"))
+        .expect("NUL bytes were escaped")
+        .into_raw()
+}
+
+/// Returns an array of `len` elements as a slice; null or empty gives `&[]`.
+unsafe fn c_slice<'a, T>(array: *const T, len: usize) -> &'a [T] {
+    if array.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(array, len) }
+    }
+}
+
+/// Moves `values` to the heap as a C array; an empty vector gives null.
+fn into_raw_array<T>(values: Vec<T>) -> *mut T {
+    if values.is_empty() {
+        ptr::null_mut()
+    } else {
+        Box::into_raw(values.into_boxed_slice()).cast::<T>()
+    }
+}
+
+/// Takes back an array created by [`into_raw_array`].
+unsafe fn take_raw_array<T>(array: *mut T, len: usize) -> Vec<T> {
+    if array.is_null() || len == 0 {
+        Vec::new()
+    } else {
+        unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(array, len)) }.into_vec()
+    }
+}
 
 // ============================================================================
 // Panic Guard Helpers
@@ -51,40 +198,13 @@ use std::slice;
 // IMPORTANT: Panics that cross FFI boundaries cause undefined behavior.
 // All extern "C" functions must catch panics and convert them to error returns.
 
-/// Catches panics and returns a `CAggregatedResultResponse` with an error if one occurs.
-fn catch_panic_aggregated_result<F>(f: F) -> *mut CAggregatedResultResponse
-where
-    F: FnOnce() -> *mut CAggregatedResultResponse + panic::UnwindSafe,
-{
-    match panic::catch_unwind(f) {
-        Ok(result) => result,
-        Err(e) => {
-            let msg = if let Some(s) = e.downcast_ref::<&str>() {
-                format!("Rust panic: {s}")
-            } else if let Some(s) = e.downcast_ref::<String>() {
-                format!("Rust panic: {s}")
-            } else {
-                "Rust panic: unknown error".to_string()
-            };
-            let err = CString::new(msg)
-                .unwrap_or_else(|_| {
-                    CString::new("Rust panic: error message contained null bytes").unwrap()
-                })
-                .into_raw();
-            Box::into_raw(Box::new(CAggregatedResultResponse {
-                result: std::ptr::null_mut(),
-                error: err,
-            }))
-        }
-    }
+/// A result-or-error response struct.
+trait ErrorResponse {
+    fn from_error(error: *mut c_char) -> Self;
 }
 
-/// Catches panics and returns a `CRenderResult` with an error if one occurs.
-/// Use this for FFI functions that return render results.
-fn catch_panic_render_result<F>(f: F) -> *mut CRenderResult
-where
-    F: FnOnce() -> *mut CRenderResult + panic::UnwindSafe,
-{
+/// Catches panics and returns a response with an error if one occurs.
+fn catch_panic<T: ErrorResponse>(f: impl FnOnce() -> *mut T + panic::UnwindSafe) -> *mut T {
     match panic::catch_unwind(f) {
         Ok(result) => result,
         Err(e) => {
@@ -95,44 +215,7 @@ where
             } else {
                 "Rust panic: unknown error".to_string()
             };
-            // Use unwrap_or to handle CString::new failure (if msg contains null bytes)
-            let err = CString::new(msg)
-                .unwrap_or_else(|_| {
-                    CString::new("Rust panic: error message contained null bytes").unwrap()
-                })
-                .into_raw();
-            Box::into_raw(Box::new(CRenderResult {
-                result: std::ptr::null_mut(),
-                error: err,
-            }))
-        }
-    }
-}
-
-/// Catches panics and returns a `CVisionGenerationResponse` with an error if one occurs.
-fn catch_panic_vision_generation<F>(f: F) -> *mut CVisionGenerationResponse
-where
-    F: FnOnce() -> *mut CVisionGenerationResponse + panic::UnwindSafe,
-{
-    match panic::catch_unwind(f) {
-        Ok(result) => result,
-        Err(e) => {
-            let msg = if let Some(s) = e.downcast_ref::<&str>() {
-                format!("Rust panic: {s}")
-            } else if let Some(s) = e.downcast_ref::<String>() {
-                format!("Rust panic: {s}")
-            } else {
-                "Rust panic: unknown error".to_string()
-            };
-            let err = CString::new(msg)
-                .unwrap_or_else(|_| {
-                    CString::new("Rust panic: error message contained null bytes").unwrap()
-                })
-                .into_raw();
-            Box::into_raw(Box::new(CVisionGenerationResponse {
-                result: std::ptr::null_mut(),
-                error: err,
-            }))
+            Box::into_raw(Box::new(T::from_error(error_c_string(&msg))))
         }
     }
 }
@@ -153,60 +236,78 @@ pub struct CFilterOptions {
 
 /// C-compatible representation of `AggregatedResult`
 #[repr(C)]
-pub struct CAggregatedResult {
+pub struct CAggregatedResultT<S> {
     /// Content text (null if none)
-    pub content: *mut c_char,
+    pub content: S,
     /// Reasoning text (null if none)
-    pub reasoning: *mut c_char,
+    pub reasoning: S,
     /// Array of tool calls
-    pub tool_calls: *mut CAccumulatedToolCall,
+    pub tool_calls: *mut CAccumulatedToolCallT<S>,
     /// Number of tool calls
     pub tool_calls_len: usize,
     /// Array of citations
-    pub citations: *mut CFilterCitation,
+    pub citations: *mut CFilterCitationT<S>,
     /// Number of citations
     pub citations_len: usize,
     /// Array of search query deltas
-    pub search_queries: *mut CSearchQueryDelta,
+    pub search_queries: *mut CSearchQueryDeltaT<S>,
     /// Number of search queries
     pub search_queries_len: usize,
 }
 
+/// [`CAggregatedResultT`] with `char*` strings (deprecated).
+pub type CAggregatedResult = CAggregatedResultT<*mut c_char>;
+/// [`CAggregatedResultT`] with [`MelodyStr`] strings.
+pub type CAggregatedResultWithLen = CAggregatedResultT<MelodyStr>;
+
 /// C-compatible representation of `AccumulatedToolCall`
 #[repr(C)]
-pub struct CAccumulatedToolCall {
+pub struct CAccumulatedToolCallT<S> {
     /// Index of this tool call
     pub index: usize,
     /// Tool call ID
-    pub id: *mut c_char,
+    pub id: S,
     /// Tool name
-    pub name: *mut c_char,
+    pub name: S,
     /// Tool call arguments (JSON string)
-    pub arguments: *mut c_char,
+    pub arguments: S,
     /// Array of processed parameters
-    pub processed_params: *mut CFilterToolParameter,
+    pub processed_params: *mut CFilterToolParameterT<S>,
     /// Number of processed parameters
     pub processed_params_len: usize,
 }
 
+/// [`CAccumulatedToolCallT`] with `char*` strings (deprecated).
+pub type CAccumulatedToolCall = CAccumulatedToolCallT<*mut c_char>;
+/// [`CAccumulatedToolCallT`] with [`MelodyStr`] strings.
+pub type CAccumulatedToolCallWithLen = CAccumulatedToolCallT<MelodyStr>;
+
 /// C-compatible representation of `SearchQueryDelta`
 #[repr(C)]
-pub struct CSearchQueryDelta {
+pub struct CSearchQueryDeltaT<S> {
     /// Index of this search query
     pub index: usize,
     /// Search query text
-    pub text: *mut c_char,
+    pub text: S,
 }
 
-/// C-compatible representation of `FilterCitation`
+/// [`CSearchQueryDeltaT`] with `char*` strings (deprecated).
+pub type CSearchQueryDelta = CSearchQueryDeltaT<*mut c_char>;
+/// [`CSearchQueryDeltaT`] with [`MelodyStr`] strings.
+pub type CSearchQueryDeltaWithLen = CSearchQueryDeltaT<MelodyStr>;
+
+/// C-compatible representation of `FilterCitation`.
+///
+/// Used both in filter results (melody-owned) and in message citations
+/// passed to the render functions (caller-owned).
 #[repr(C)]
-pub struct CFilterCitation {
+pub struct CFilterCitationT<S> {
     /// Character index where the citation starts
     pub start_index: usize,
     /// Character index where the citation ends (exclusive)
     pub end_index: usize,
-    /// Null-terminated C string containing the cited text
-    pub text: *mut c_char,
+    /// The cited text
+    pub text: S,
     /// Array of sources for this citation
     pub sources: *mut CSource,
     /// Number of sources
@@ -214,6 +315,11 @@ pub struct CFilterCitation {
     /// Whether this citation appears in a thinking block
     pub is_thinking: bool,
 }
+
+/// [`CFilterCitationT`] with `char*` strings (deprecated).
+pub type CFilterCitation = CFilterCitationT<*mut c_char>;
+/// [`CFilterCitationT`] with [`MelodyStr`] strings.
+pub type CFilterCitationWithLen = CFilterCitationT<MelodyStr>;
 
 /// C-compatible representation of Source
 #[repr(C)]
@@ -228,14 +334,28 @@ pub struct CSource {
 
 /// Struct for returning either a `CAggregatedResult` or an error (mutually exclusive, one is always null)
 #[repr(C)]
-pub struct CAggregatedResultResponse {
+pub struct CAggregatedResultResponseT<S> {
     /// Pointer to the aggregated result (null if error)
-    pub result: *mut CAggregatedResult,
+    pub result: *mut CAggregatedResultT<S>,
     /// Null-terminated C string containing the error (null if success)
     pub error: *mut c_char,
 }
 
-/// Type discriminant for [`CVisionSegment`].
+/// [`CAggregatedResultResponseT`] with `char*` strings (deprecated).
+pub type CAggregatedResultResponse = CAggregatedResultResponseT<*mut c_char>;
+/// [`CAggregatedResultResponseT`] with [`MelodyStr`] strings.
+pub type CAggregatedResultResponseWithLen = CAggregatedResultResponseT<MelodyStr>;
+
+impl<S> ErrorResponse for CAggregatedResultResponseT<S> {
+    fn from_error(error: *mut c_char) -> Self {
+        Self {
+            result: ptr::null_mut(),
+            error,
+        }
+    }
+}
+
+/// Type discriminant for [`CVisionSegmentT`].
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum CVisionSegmentType {
@@ -260,68 +380,116 @@ pub struct CVisionBBox {
 
 /// Structured content of a `[visual_element]` block.
 #[repr(C)]
-pub struct CVisionElement {
+pub struct CVisionElementT<S> {
     /// `type:` field (never null; may be empty).
-    pub element_type: *mut c_char,
+    pub element_type: S,
     /// Bounding box (null if absent).
     pub bbox: *mut CVisionBBox,
     /// Description (null if absent).
-    pub description: *mut c_char,
+    pub description: S,
     /// Title (null if absent).
-    pub title: *mut c_char,
+    pub title: S,
     /// HTML markup (null if absent).
-    pub html: *mut c_char,
+    pub html: S,
     /// `true` when recovered from a truncated generation (see
     /// `melody_parse_truncated_vision_generation`).
     pub truncated: bool,
 }
 
+/// [`CVisionElementT`] with `char*` strings (deprecated).
+pub type CVisionElement = CVisionElementT<*mut c_char>;
+/// [`CVisionElementT`] with [`MelodyStr`] strings.
+pub type CVisionElementWithLen = CVisionElementT<MelodyStr>;
+
 /// One segment of a vision generation.
 #[repr(C)]
-pub struct CVisionSegment {
+pub struct CVisionSegmentT<S> {
     /// Segment type (`text` or `element`).
     pub type_: CVisionSegmentType,
     /// Text content when `type_ == Text` (null otherwise).
-    pub text: *mut c_char,
+    pub text: S,
     /// Element content when `type_ == Element` (null otherwise).
-    pub element: *mut CVisionElement,
+    pub element: *mut CVisionElementT<S>,
 }
+
+/// [`CVisionSegmentT`] with `char*` strings (deprecated).
+pub type CVisionSegment = CVisionSegmentT<*mut c_char>;
+/// [`CVisionSegmentT`] with [`MelodyStr`] strings.
+pub type CVisionSegmentWithLen = CVisionSegmentT<MelodyStr>;
 
 /// Parsed vision generation.
 #[repr(C)]
-pub struct CVisionGeneration {
+pub struct CVisionGenerationT<S> {
     /// Ordered segments.
-    pub segments: *mut CVisionSegment,
+    pub segments: *mut CVisionSegmentT<S>,
     /// Number of segments.
     pub segments_len: usize,
 }
 
-/// Result-or-error wrapper for [`CVisionGeneration`].
+/// [`CVisionGenerationT`] with `char*` strings (deprecated).
+pub type CVisionGeneration = CVisionGenerationT<*mut c_char>;
+/// [`CVisionGenerationT`] with [`MelodyStr`] strings.
+pub type CVisionGenerationWithLen = CVisionGenerationT<MelodyStr>;
+
+/// Result-or-error wrapper for [`CVisionGenerationT`].
 #[repr(C)]
-pub struct CVisionGenerationResponse {
+pub struct CVisionGenerationResponseT<S> {
     /// Parsed result (null if error).
-    pub result: *mut CVisionGeneration,
+    pub result: *mut CVisionGenerationT<S>,
     /// Error message (null if success).
     pub error: *mut c_char,
 }
 
+/// [`CVisionGenerationResponseT`] with `char*` strings (deprecated).
+pub type CVisionGenerationResponse = CVisionGenerationResponseT<*mut c_char>;
+/// [`CVisionGenerationResponseT`] with [`MelodyStr`] strings.
+pub type CVisionGenerationResponseWithLen = CVisionGenerationResponseT<MelodyStr>;
+
+impl<S> ErrorResponse for CVisionGenerationResponseT<S> {
+    fn from_error(error: *mut c_char) -> Self {
+        Self {
+            result: ptr::null_mut(),
+            error,
+        }
+    }
+}
+
 /// Struct for returning either a render prompt result or an error (mutually exclusive, one is always null)
 #[repr(C)]
-pub struct CRenderResult {
-    /// Null-terminated C string containing the result (null if error)
-    pub result: *mut c_char,
+pub struct CRenderResultT<S> {
+    /// The rendered prompt (null if error)
+    pub result: S,
     /// Null-terminated C string containing the error (null if success)
     pub error: *mut c_char,
 }
 
+/// [`CRenderResultT`] with a `char*` result (deprecated).
+pub type CRenderResult = CRenderResultT<*mut c_char>;
+/// [`CRenderResultT`] with a [`MelodyStr`] result.
+pub type CRenderResultWithLen = CRenderResultT<MelodyStr>;
+
+impl<S: OutputStr> ErrorResponse for CRenderResultT<S> {
+    fn from_error(error: *mut c_char) -> Self {
+        Self {
+            result: S::ABSENT,
+            error,
+        }
+    }
+}
+
 /// C-compatible representation of `FilterToolParameter`
 #[repr(C)]
-pub struct CFilterToolParameter {
-    /// Parameter name (null-terminated C string)
-    pub name: *mut c_char,
-    /// Value delta (null-terminated C string)
-    pub value_delta: *mut c_char,
+pub struct CFilterToolParameterT<S> {
+    /// Parameter name
+    pub name: S,
+    /// Value delta
+    pub value_delta: S,
 }
+
+/// [`CFilterToolParameterT`] with `char*` strings (deprecated).
+pub type CFilterToolParameter = CFilterToolParameterT<*mut c_char>;
+/// [`CFilterToolParameterT`] with [`MelodyStr`] strings.
+pub type CFilterToolParameterWithLen = CFilterToolParameterT<MelodyStr>;
 
 // ============================================================================
 // FilterOptions FFI functions
@@ -575,7 +743,28 @@ pub unsafe extern "C" fn melody_filter_options_with_chunk_size(
     }
 }
 
+/// Applies `f` to the options behind `options`, if it is non-null.
+unsafe fn update_options(
+    options: *mut CFilterOptions,
+    f: impl FnOnce(FilterOptions) -> FilterOptions,
+) {
+    if let Some(opts) = unsafe { options.cast::<FilterOptions>().as_mut() } {
+        *opts = f(std::mem::take(opts));
+    }
+}
+
+/// Reads an array of stop sequences; absent entries become empty strings.
+unsafe fn read_stops<S: InputStr>(stops: *const S, stops_len: usize) -> Vec<String> {
+    unsafe { c_slice(stops, stops_len) }
+        .iter()
+        .map(|&s| unsafe { lossy(s) }.unwrap_or_default())
+        .collect()
+}
+
 /// Adds inclusive stops
+///
+/// Deprecated: a NUL truncates each stop. Use
+/// `melody_filter_options_with_inclusive_stops_with_len`.
 ///
 /// # Safety
 /// `options` must be a valid pointer returned from `melody_filter_options_new`
@@ -586,20 +775,33 @@ pub unsafe extern "C" fn melody_filter_options_with_inclusive_stops(
     stops: *const *const c_char,
     stops_len: usize,
 ) {
-    if !options.is_null() && !stops.is_null() {
-        unsafe {
-            let opts = &mut *(options.cast::<FilterOptions>());
-            let stops_slice = slice::from_raw_parts(stops, stops_len);
-            let stop_strings: Vec<String> = stops_slice
-                .iter()
-                .map(|&s| CStr::from_ptr(s).to_string_lossy().into_owned())
-                .collect();
-            *opts = std::mem::take(opts).with_inclusive_stops(stop_strings);
-        }
+    if !stops.is_null() {
+        let stops = unsafe { read_stops(stops, stops_len) };
+        unsafe { update_options(options, |o| o.with_inclusive_stops(stops)) };
+    }
+}
+
+/// Adds inclusive stops given as length-delimited strings.
+///
+/// # Safety
+/// `options` must be a valid pointer returned from `melody_filter_options_new`
+/// `stops` must point to `stops_len` valid `MelodyStr`s
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_options_with_inclusive_stops_with_len(
+    options: *mut CFilterOptions,
+    stops: *const MelodyStr,
+    stops_len: usize,
+) {
+    if !stops.is_null() {
+        let stops = unsafe { read_stops(stops, stops_len) };
+        unsafe { update_options(options, |o| o.with_inclusive_stops(stops)) };
     }
 }
 
 /// Adds exclusive stops
+///
+/// Deprecated: a NUL truncates each stop. Use
+/// `melody_filter_options_with_exclusive_stops_with_len`.
 ///
 /// # Safety
 /// `options` must be a valid pointer returned from `melody_filter_options_new`
@@ -610,20 +812,33 @@ pub unsafe extern "C" fn melody_filter_options_with_exclusive_stops(
     stops: *const *const c_char,
     stops_len: usize,
 ) {
-    if !options.is_null() && !stops.is_null() {
-        unsafe {
-            let opts = &mut *(options.cast::<FilterOptions>());
-            let stops_slice = slice::from_raw_parts(stops, stops_len);
-            let stop_strings: Vec<String> = stops_slice
-                .iter()
-                .map(|&s| CStr::from_ptr(s).to_string_lossy().into_owned())
-                .collect();
-            *opts = std::mem::take(opts).with_exclusive_stops(stop_strings);
-        }
+    if !stops.is_null() {
+        let stops = unsafe { read_stops(stops, stops_len) };
+        unsafe { update_options(options, |o| o.with_exclusive_stops(stops)) };
+    }
+}
+
+/// Adds exclusive stops given as length-delimited strings.
+///
+/// # Safety
+/// `options` must be a valid pointer returned from `melody_filter_options_new`
+/// `stops` must point to `stops_len` valid `MelodyStr`s
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_options_with_exclusive_stops_with_len(
+    options: *mut CFilterOptions,
+    stops: *const MelodyStr,
+    stops_len: usize,
+) {
+    if !stops.is_null() {
+        let stops = unsafe { read_stops(stops, stops_len) };
+        unsafe { update_options(options, |o| o.with_exclusive_stops(stops)) };
     }
 }
 
 /// Removes a token from the special token map
+///
+/// Deprecated: a NUL truncates the token. Use
+/// `melody_filter_options_remove_token_with_len`.
 ///
 /// # Safety
 /// `options` must be a valid pointer returned from `melody_filter_options_new`
@@ -633,12 +848,24 @@ pub unsafe extern "C" fn melody_filter_options_remove_token(
     options: *mut CFilterOptions,
     token: *const c_char,
 ) {
-    if !options.is_null() && !token.is_null() {
-        unsafe {
-            let opts = &mut *(options.cast::<FilterOptions>());
-            let token_str = CStr::from_ptr(token).to_string_lossy();
-            *opts = std::mem::take(opts).remove_token(&token_str);
-        }
+    if let Some(token) = unsafe { lossy(token) } {
+        unsafe { update_options(options, |o| o.remove_token(&token)) };
+    }
+}
+
+/// Removes a token, given as a length-delimited string, from the special
+/// token map
+///
+/// # Safety
+/// `options` must be a valid pointer returned from `melody_filter_options_new`
+/// `token` must be a valid `MelodyStr`
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_options_remove_token_with_len(
+    options: *mut CFilterOptions,
+    token: MelodyStr,
+) {
+    if let Some(token) = unsafe { lossy(token) } {
+        unsafe { update_options(options, |o| o.remove_token(&token)) };
     }
 }
 
@@ -679,6 +906,9 @@ pub unsafe extern "C" fn melody_filter_free(filter: *mut CFilter) {
 
 /// Writes a decoded token to the filter
 ///
+/// Deprecated: a NUL truncates the token, and a NUL in the output fails the
+/// call. Use `melody_filter_write_decoded_with_len`.
+///
 /// # Safety
 /// - `filter` must be a valid pointer returned from `melody_filter_new`
 /// - `decoded_token` must be a valid null-terminated C string
@@ -691,24 +921,54 @@ pub unsafe extern "C" fn melody_filter_write_decoded(
     filter: *mut CFilter,
     decoded_token: *const c_char,
 ) -> *mut CAggregatedResultResponse {
-    if filter.is_null() || decoded_token.is_null() {
-        return std::ptr::null_mut();
-    }
+    unsafe { write_decoded(filter, decoded_token) }
+}
 
-    catch_panic_aggregated_result(AssertUnwindSafe(|| unsafe {
+/// Writes a decoded token, given as a length-delimited string, to the filter
+///
+/// # Safety
+/// - `filter` must be a valid pointer returned from `melody_filter_new`
+/// - `decoded_token` must be a valid `MelodyStr`
+/// - The returned `CAggregatedResultResponseWithLen` must be freed with
+///   `melody_aggregated_result_free_with_len`
+///
+/// # Returns
+/// Returns null if `filter` is null or `decoded_token` is absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_write_decoded_with_len(
+    filter: *mut CFilter,
+    decoded_token: MelodyStr,
+) -> *mut CAggregatedResultResponseWithLen {
+    unsafe { write_decoded(filter, decoded_token) }
+}
+
+unsafe fn write_decoded<I: InputStr, O: OutputStr>(
+    filter: *mut CFilter,
+    decoded_token: I,
+) -> *mut CAggregatedResultResponseT<O> {
+    if filter.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(token) = (unsafe { decoded_token.bytes() }) else {
+        return ptr::null_mut();
+    };
+
+    catch_panic(AssertUnwindSafe(|| unsafe {
         let filter = &mut *(filter.cast::<FilterImpl>());
-        let token_str = CStr::from_ptr(decoded_token).to_string_lossy();
+        let token_str = String::from_utf8_lossy(token);
 
         let result = filter.write_decoded(&token_str);
-        let c_result = convert_aggregated_to_c(result);
-        Box::into_raw(Box::new(CAggregatedResultResponse {
-            result: c_result,
-            error: std::ptr::null_mut(),
+        Box::into_raw(Box::new(CAggregatedResultResponseT {
+            result: convert_aggregated_to_c(result),
+            error: ptr::null_mut(),
         }))
     }))
 }
 
 /// Flushes any partial outputs from the filter
+///
+/// Deprecated: a NUL in the output fails the call. Use
+/// `melody_filter_flush_partials_with_len`.
 ///
 /// # Safety
 /// - `filter` must be a valid pointer returned from `melody_filter_new`
@@ -720,17 +980,36 @@ pub unsafe extern "C" fn melody_filter_write_decoded(
 pub unsafe extern "C" fn melody_filter_flush_partials(
     filter: *mut CFilter,
 ) -> *mut CAggregatedResultResponse {
+    unsafe { flush_partials(filter) }
+}
+
+/// Flushes any partial outputs from the filter, with length-delimited strings
+///
+/// # Safety
+/// - `filter` must be a valid pointer returned from `melody_filter_new`
+/// - The returned `CAggregatedResultResponseWithLen` must be freed with
+///   `melody_aggregated_result_free_with_len`
+///
+/// # Returns
+/// Returns null if filter is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_flush_partials_with_len(
+    filter: *mut CFilter,
+) -> *mut CAggregatedResultResponseWithLen {
+    unsafe { flush_partials(filter) }
+}
+
+unsafe fn flush_partials<O: OutputStr>(filter: *mut CFilter) -> *mut CAggregatedResultResponseT<O> {
     if filter.is_null() {
-        return std::ptr::null_mut();
+        return ptr::null_mut();
     }
 
-    catch_panic_aggregated_result(AssertUnwindSafe(|| unsafe {
+    catch_panic(AssertUnwindSafe(|| unsafe {
         let filter = &mut *(filter.cast::<FilterImpl>());
         let result = filter.flush_partials();
-        let c_result = convert_aggregated_to_c(result);
-        Box::into_raw(Box::new(CAggregatedResultResponse {
-            result: c_result,
-            error: std::ptr::null_mut(),
+        Box::into_raw(Box::new(CAggregatedResultResponseT {
+            result: convert_aggregated_to_c(result),
+            error: ptr::null_mut(),
         }))
     }))
 }
@@ -738,83 +1017,63 @@ pub unsafe extern "C" fn melody_filter_flush_partials(
 /// Converts an `AggregatedResult` to its C representation.
 ///
 /// # Safety
-/// The returned pointer must be freed with `melody_aggregated_result_free`.
-unsafe fn convert_aggregated_to_c(result: FilterAggregatedResult) -> *mut CAggregatedResult {
-    let content = result.content.map_or(std::ptr::null_mut(), |s| {
-        CString::new(s).unwrap().into_raw()
-    });
-
-    let reasoning = result.reasoning.map_or(std::ptr::null_mut(), |s| {
-        CString::new(s).unwrap().into_raw()
-    });
-
+/// The returned pointer must be freed with the matching aggregated result
+/// free function.
+unsafe fn convert_aggregated_to_c<S: OutputStr>(
+    result: FilterAggregatedResult,
+) -> *mut CAggregatedResultT<S> {
     let tool_calls_len = result.tool_calls.len();
-    let tool_calls = if tool_calls_len > 0 {
-        let c_tcs: Vec<CAccumulatedToolCall> = result
+    let tool_calls = into_raw_array(
+        result
             .tool_calls
             .into_iter()
             .map(|tc| {
                 let processed_params_len = tc.processed_params.len();
-                let processed_params = if processed_params_len > 0 {
-                    let c_params: Vec<CFilterToolParameter> = tc
-                        .processed_params
+                let processed_params = into_raw_array(
+                    tc.processed_params
                         .into_iter()
-                        .map(|p| CFilterToolParameter {
-                            name: CString::new(p.name).unwrap().into_raw(),
-                            value_delta: CString::new(p.value_delta).unwrap().into_raw(),
+                        .map(|p| CFilterToolParameterT {
+                            name: out_str(p.name),
+                            value_delta: out_str(p.value_delta),
                         })
-                        .collect();
-                    Box::into_raw(c_params.into_boxed_slice()).cast::<CFilterToolParameter>()
-                } else {
-                    std::ptr::null_mut()
-                };
-                CAccumulatedToolCall {
+                        .collect(),
+                );
+                CAccumulatedToolCallT {
                     index: tc.index,
-                    id: CString::new(tc.id).unwrap().into_raw(),
-                    name: CString::new(tc.name).unwrap().into_raw(),
-                    arguments: CString::new(tc.arguments).unwrap().into_raw(),
+                    id: out_str(tc.id),
+                    name: out_str(tc.name),
+                    arguments: out_str(tc.arguments),
                     processed_params,
                     processed_params_len,
                 }
             })
-            .collect();
-        Box::into_raw(c_tcs.into_boxed_slice()).cast::<CAccumulatedToolCall>()
-    } else {
-        std::ptr::null_mut()
-    };
+            .collect(),
+    );
 
     let citations_len = result.citations.len();
-    let citations = if citations_len > 0 {
-        unsafe {
-            let c_citations: Vec<CFilterCitation> = result
-                .citations
-                .into_iter()
-                .map(|c| convert_citation_to_c(c))
-                .collect();
-            Box::into_raw(c_citations.into_boxed_slice()).cast::<CFilterCitation>()
-        }
-    } else {
-        std::ptr::null_mut()
-    };
+    let citations = into_raw_array(
+        result
+            .citations
+            .into_iter()
+            .map(|c| unsafe { convert_citation_to_c(c) })
+            .collect(),
+    );
 
     let search_queries_len = result.search_queries.len();
-    let search_queries = if search_queries_len > 0 {
-        let c_sqs: Vec<CSearchQueryDelta> = result
+    let search_queries = into_raw_array(
+        result
             .search_queries
             .into_iter()
-            .map(|sq| CSearchQueryDelta {
+            .map(|sq| CSearchQueryDeltaT {
                 index: sq.index,
-                text: CString::new(sq.text).unwrap().into_raw(),
+                text: out_str(sq.text),
             })
-            .collect();
-        Box::into_raw(c_sqs.into_boxed_slice()).cast::<CSearchQueryDelta>()
-    } else {
-        std::ptr::null_mut()
-    };
+            .collect(),
+    );
 
-    Box::into_raw(Box::new(CAggregatedResult {
-        content,
-        reasoning,
+    Box::into_raw(Box::new(CAggregatedResultT {
+        content: out_opt_str(result.content),
+        reasoning: out_opt_str(result.reasoning),
         tool_calls,
         tool_calls_len,
         citations,
@@ -828,40 +1087,24 @@ unsafe fn convert_aggregated_to_c(result: FilterAggregatedResult) -> *mut CAggre
 ///
 /// # Safety
 /// The returned struct contains heap-allocated pointers that must be freed.
-unsafe fn convert_citation_to_c(citation: FilterCitation) -> CFilterCitation {
-    let text = CString::new(citation.text).unwrap().into_raw();
-
+unsafe fn convert_citation_to_c<S: OutputStr>(citation: FilterCitation) -> CFilterCitationT<S> {
     let sources_len = citation.sources.len();
-    let sources = if sources_len > 0 {
-        let c_sources: Vec<CSource> = citation
+    let sources = into_raw_array(
+        citation
             .sources
             .into_iter()
-            .map(|s| {
-                let indices_len = s.tool_result_indices.len();
-                let indices = if indices_len > 0 {
-                    let boxed = s.tool_result_indices.into_boxed_slice();
-                    Box::into_raw(boxed).cast::<usize>()
-                } else {
-                    std::ptr::null_mut()
-                };
-
-                CSource {
-                    tool_call_index: s.tool_call_index,
-                    tool_result_indices: indices,
-                    tool_result_indices_len: indices_len,
-                }
+            .map(|s| CSource {
+                tool_call_index: s.tool_call_index,
+                tool_result_indices_len: s.tool_result_indices.len(),
+                tool_result_indices: into_raw_array(s.tool_result_indices),
             })
-            .collect();
-        let boxed = c_sources.into_boxed_slice();
-        Box::into_raw(boxed).cast::<CSource>()
-    } else {
-        std::ptr::null_mut()
-    };
+            .collect(),
+    );
 
-    CFilterCitation {
+    CFilterCitationT {
         start_index: citation.start_index,
         end_index: citation.end_index,
-        text,
+        text: out_str(citation.text),
         sources,
         sources_len,
         is_thinking: citation.is_thinking,
@@ -874,98 +1117,55 @@ unsafe fn convert_citation_to_c(citation: FilterCitation) -> CFilterCitation {
 /// `res` must be a valid pointer returned from `melody_filter_write_decoded` or `melody_filter_flush_partials`
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn melody_aggregated_result_free(res: *mut CAggregatedResultResponse) {
+    unsafe { free_aggregated_result(res) };
+}
+
+/// Frees a `CAggregatedResultResponseWithLen` struct and all nested allocations
+///
+/// # Safety
+/// `res` must be a valid pointer returned from
+/// `melody_filter_write_decoded_with_len` or `melody_filter_flush_partials_with_len`
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_aggregated_result_free_with_len(
+    res: *mut CAggregatedResultResponseWithLen,
+) {
+    unsafe { free_aggregated_result(res) };
+}
+
+unsafe fn free_aggregated_result<S: OutputStr>(res: *mut CAggregatedResultResponseT<S>) {
     if res.is_null() {
         return;
     }
 
     unsafe {
-        let res_box = Box::from_raw(res);
-        if !res_box.error.is_null() {
-            let _ = CString::from_raw(res_box.error);
+        let res = Box::from_raw(res);
+        OutputStr::free(res.error);
+        if res.result.is_null() {
+            return;
         }
-        if !res_box.result.is_null() {
-            let r = Box::from_raw(res_box.result);
-            if !r.content.is_null() {
-                let _ = CString::from_raw(r.content);
+        let r = Box::from_raw(res.result);
+        OutputStr::free(r.content);
+        OutputStr::free(r.reasoning);
+        for tc in take_raw_array(r.tool_calls, r.tool_calls_len) {
+            OutputStr::free(tc.id);
+            OutputStr::free(tc.name);
+            OutputStr::free(tc.arguments);
+            for p in take_raw_array(tc.processed_params, tc.processed_params_len) {
+                OutputStr::free(p.name);
+                OutputStr::free(p.value_delta);
             }
-            if !r.reasoning.is_null() {
-                let _ = CString::from_raw(r.reasoning);
+        }
+        for citation in take_raw_array(r.citations, r.citations_len) {
+            OutputStr::free(citation.text);
+            for source in take_raw_array(citation.sources, citation.sources_len) {
+                drop(take_raw_array(
+                    source.tool_result_indices,
+                    source.tool_result_indices_len,
+                ));
             }
-            if !r.tool_calls.is_null() && r.tool_calls_len > 0 {
-                let tcs = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                    r.tool_calls,
-                    r.tool_calls_len,
-                ))
-                .into_vec();
-                for tc in tcs {
-                    if !tc.id.is_null() {
-                        let _ = CString::from_raw(tc.id);
-                    }
-                    if !tc.name.is_null() {
-                        let _ = CString::from_raw(tc.name);
-                    }
-                    if !tc.arguments.is_null() {
-                        let _ = CString::from_raw(tc.arguments);
-                    }
-                    if !tc.processed_params.is_null() && tc.processed_params_len > 0 {
-                        let params = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                            tc.processed_params,
-                            tc.processed_params_len,
-                        ))
-                        .into_vec();
-                        for p in params {
-                            if !p.name.is_null() {
-                                let _ = CString::from_raw(p.name);
-                            }
-                            if !p.value_delta.is_null() {
-                                let _ = CString::from_raw(p.value_delta);
-                            }
-                        }
-                    }
-                }
-            }
-            if !r.citations.is_null() && r.citations_len > 0 {
-                let citations = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                    r.citations,
-                    r.citations_len,
-                ))
-                .into_vec();
-                for citation in citations {
-                    if !citation.text.is_null() {
-                        let _ = CString::from_raw(citation.text);
-                    }
-                    if !citation.sources.is_null() && citation.sources_len > 0 {
-                        let sources = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                            citation.sources,
-                            citation.sources_len,
-                        ))
-                        .into_vec();
-                        for source in sources {
-                            if !source.tool_result_indices.is_null()
-                                && source.tool_result_indices_len > 0
-                            {
-                                let _ = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                                    source.tool_result_indices,
-                                    source.tool_result_indices_len,
-                                ))
-                                .into_vec();
-                            }
-                        }
-                    }
-                }
-            }
-            if !r.search_queries.is_null() && r.search_queries_len > 0 {
-                let sqs = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                    r.search_queries,
-                    r.search_queries_len,
-                ))
-                .into_vec();
-                for sq in sqs {
-                    if !sq.text.is_null() {
-                        let _ = CString::from_raw(sq.text);
-                    }
-                }
-            }
+        }
+        for sq in take_raw_array(r.search_queries, r.search_queries_len) {
+            OutputStr::free(sq.text);
         }
     }
 }
@@ -1072,96 +1272,123 @@ pub enum CReasoningType {
 
 /// C-compatible struct for tool definitions.
 #[repr(C)]
-pub struct CTool {
-    /// Tool name as a null-terminated C string
-    pub name: *const c_char,
-    /// Tool description as a null-terminated C string
-    pub description: *const c_char,
+pub struct CToolT<S> {
+    /// Tool name
+    pub name: S,
+    /// Tool description
+    pub description: S,
     /// JSON string representing parameters (Map<String, Value>)
     pub parameters_json: *const c_char,
 }
 
+/// [`CToolT`] with `char*` strings (deprecated).
+pub type CTool = CToolT<*const c_char>;
+/// [`CToolT`] with [`MelodyStr`] strings.
+pub type CToolWithLen = CToolT<MelodyStr>;
+
 /// C-compatible struct for image placeholders.
 #[repr(C)]
-pub struct CImage {
-    /// Image template placeholder as a null-terminated C string
-    pub template_placeholder: *const c_char,
+pub struct CImageT<S> {
+    /// Image template placeholder
+    pub template_placeholder: S,
 }
+
+/// [`CImageT`] with `char*` strings (deprecated).
+pub type CImage = CImageT<*const c_char>;
+/// [`CImageT`] with [`MelodyStr`] strings.
+pub type CImageWithLen = CImageT<MelodyStr>;
 
 /// C-compatible struct for content.
 #[repr(C)]
-pub struct CContent {
+pub struct CContentT<S> {
     /// Content type enum
     pub content_type: CContentType,
-    /// Text content as a null-terminated C string
-    pub text: *const c_char,
-    /// Thinking content as a null-terminated C string
-    pub thinking: *const c_char,
+    /// Text content (null if None)
+    pub text: S,
+    /// Thinking content (null if None)
+    pub thinking: S,
     /// Pointer to image struct (null if None)
-    pub image: *const CImage,
+    pub image: *const CImageT<S>,
     /// Document as a JSON string (null if None)
     pub document_json: *const c_char,
     /// Pointer to array of multipart content structs (null if None)
-    pub multipart: *const CContent,
+    pub multipart: *const CContentT<S>,
     /// Number of multipart content items
     pub multipart_len: usize,
 }
 
+/// [`CContentT`] with `char*` strings (deprecated).
+pub type CContent = CContentT<*const c_char>;
+/// [`CContentT`] with [`MelodyStr`] strings.
+pub type CContentWithLen = CContentT<MelodyStr>;
+
 /// C-compatible struct for tool calls.
 #[repr(C)]
-pub struct CToolCall {
-    /// Tool call ID as a null-terminated C string
-    pub id: *const c_char,
-    /// Tool call name as a null-terminated C string
-    pub name: *const c_char,
+pub struct CToolCallT<S> {
+    /// Tool call ID
+    pub id: S,
+    /// Tool call name
+    pub name: S,
     /// Parameters as a JSON string
-    pub parameters_json: *const c_char,
+    pub parameters_json: S,
 }
 
+/// [`CToolCallT`] with `char*` strings (deprecated).
+pub type CToolCall = CToolCallT<*const c_char>;
+/// [`CToolCallT`] with [`MelodyStr`] strings.
+pub type CToolCallWithLen = CToolCallT<MelodyStr>;
+
 /// C-compatible struct for messages.
+///
+/// In C, the citations are `CFilterCitation` / `CFilterCitationWithLen`.
 #[repr(C)]
-pub struct CMessage {
+pub struct CMessageT<S> {
     /// Message role enum
     pub role: CRole,
     /// Pointer to array of content structs
-    pub content: *const CContent,
+    pub content: *const CContentT<S>,
     /// Number of content items
     pub content_len: usize,
     /// Pointer to array of tool calls
-    pub tool_calls: *const CToolCall,
+    pub tool_calls: *const CToolCallT<S>,
     /// Number of tool calls
     pub tool_calls_len: usize,
-    /// Tool call ID as a null-terminated C string (null if None)
-    pub tool_call_id: *const c_char,
+    /// Tool call ID (null if None)
+    pub tool_call_id: S,
     /// Citations
-    pub citations: *const CFilterCitation,
+    pub citations: *const CFilterCitationT<S>,
     /// Number of citations
     pub citations_len: usize,
 }
 
+/// [`CMessageT`] with `char*` strings (deprecated).
+pub type CMessage = CMessageT<*const c_char>;
+/// [`CMessageT`] with [`MelodyStr`] strings.
+pub type CMessageWithLen = CMessageT<MelodyStr>;
+
 /// C-compatible struct for CMD3 render options.
 #[repr(C)]
-pub struct CRenderCmd3Options {
+pub struct CRenderCmd3OptionsT<S> {
     /// Pointer to array of messages
-    pub messages: *const CMessage,
+    pub messages: *const CMessageT<S>,
     /// Number of messages
     pub messages_len: usize,
     /// Optional template ID to use instead of template string
-    pub template_id: *const c_char,
-    /// Template as a null-terminated C string
-    pub template: *const c_char,
-    /// Jinja template as a null-terminated C string
-    pub template_jinja: *const c_char,
+    pub template_id: S,
+    /// Template
+    pub template: S,
+    /// Jinja template
+    pub template_jinja: S,
     /// Whether to use the jinja template
     pub use_jinja: bool,
-    /// Developer instruction as a null-terminated C string
-    pub dev_instruction: *const c_char,
+    /// Developer instruction
+    pub dev_instruction: S,
     /// Pointer to array of document JSON strings
     pub documents_json: *const *const c_char,
     /// Number of documents
     pub documents_len: usize,
     /// Pointer to array of available tools
-    pub available_tools: *const CTool,
+    pub available_tools: *const CToolT<S>,
     /// Number of available tools
     pub available_tools_len: usize,
     /// Safety mode enum
@@ -1178,10 +1405,10 @@ pub struct CRenderCmd3Options {
     pub has_reasoning_type: bool,
     /// Whether to skip preamble
     pub skip_preamble: bool,
-    /// Response prefix as a null-terminated C string
-    pub response_prefix: *const c_char,
-    /// JSON schema as a null-terminated C string
-    pub json_schema: *const c_char,
+    /// Response prefix
+    pub response_prefix: S,
+    /// JSON schema
+    pub json_schema: S,
     /// Whether JSON mode is enabled
     pub json_mode: bool,
     /// Additional template fields as a JSON string
@@ -1190,38 +1417,36 @@ pub struct CRenderCmd3Options {
     pub escaped_special_tokens_json: *const c_char,
 }
 
-/// C-compatible struct for CMD5 render options.
-///
-/// CMD5 shares its option schema with CMD4, so `CRenderCmd5Options` is a type
-/// alias for `CRenderCmd4Options`. The `melody_render_cmd5` function delegates
-/// to the CMD5 jinja template internally.
-pub type CRenderCmd5Options = CRenderCmd4Options;
+/// [`CRenderCmd3OptionsT`] with `char*` strings (deprecated).
+pub type CRenderCmd3Options = CRenderCmd3OptionsT<*const c_char>;
+/// [`CRenderCmd3OptionsT`] with [`MelodyStr`] strings.
+pub type CRenderCmd3OptionsWithLen = CRenderCmd3OptionsT<MelodyStr>;
 
 /// C-compatible struct for CMD4 render options.
 #[repr(C)]
-pub struct CRenderCmd4Options {
+pub struct CRenderCmd4OptionsT<S> {
     /// Pointer to array of messages
-    pub messages: *const CMessage,
+    pub messages: *const CMessageT<S>,
     /// Number of messages
     pub messages_len: usize,
     /// Optional template ID to use instead of template string
-    pub template_id: *const c_char,
-    /// Template as a null-terminated C string
-    pub template: *const c_char,
-    /// Jinja template as a null-terminated C string
-    pub template_jinja: *const c_char,
+    pub template_id: S,
+    /// Template
+    pub template: S,
+    /// Jinja template
+    pub template_jinja: S,
     /// Whether to use the jinja template
     pub use_jinja: bool,
-    /// Developer instruction as a null-terminated C string
-    pub dev_instruction: *const c_char,
-    /// Platform instruction as a null-terminated C string
-    pub platform_instruction: *const c_char,
+    /// Developer instruction
+    pub dev_instruction: S,
+    /// Platform instruction
+    pub platform_instruction: S,
     /// Pointer to array of document JSON strings
     pub documents_json: *const *const c_char,
     /// Number of documents
     pub documents_len: usize,
     /// Pointer to array of available tools
-    pub available_tools: *const CTool,
+    pub available_tools: *const CToolT<S>,
     /// Number of available tools
     pub available_tools_len: usize,
     /// Grounding enum
@@ -1232,10 +1457,10 @@ pub struct CRenderCmd4Options {
     pub reasoning_type: CReasoningType,
     /// Whether reasoning type is set
     pub has_reasoning_type: bool,
-    /// Response prefix as a null-terminated C string
-    pub response_prefix: *const c_char,
-    /// JSON schema as a null-terminated C string
-    pub json_schema: *const c_char,
+    /// Response prefix
+    pub response_prefix: S,
+    /// JSON schema
+    pub json_schema: S,
     /// Whether JSON mode is enabled
     pub json_mode: bool,
     /// Additional template fields as a JSON string
@@ -1243,6 +1468,20 @@ pub struct CRenderCmd4Options {
     /// Escaped special tokens as a JSON string
     pub escaped_special_tokens_json: *const c_char,
 }
+
+/// [`CRenderCmd4OptionsT`] with `char*` strings (deprecated).
+pub type CRenderCmd4Options = CRenderCmd4OptionsT<*const c_char>;
+/// [`CRenderCmd4OptionsT`] with [`MelodyStr`] strings.
+pub type CRenderCmd4OptionsWithLen = CRenderCmd4OptionsT<MelodyStr>;
+
+/// C-compatible struct for CMD5 render options.
+///
+/// CMD5 shares its option schema with CMD4, so `CRenderCmd5Options` is a type
+/// alias for `CRenderCmd4Options`. The `melody_render_cmd5` function delegates
+/// to the CMD5 jinja template internally.
+pub type CRenderCmd5Options = CRenderCmd4Options;
+/// CMD5 counterpart of [`CRenderCmd4OptionsWithLen`].
+pub type CRenderCmd5OptionsWithLen = CRenderCmd4OptionsWithLen;
 
 // ============================================================================
 // Templating FFI conversion helpers
@@ -1308,79 +1547,73 @@ fn map_reasoning_type(r: CReasoningType) -> ReasoningType {
     }
 }
 
-/// Converts a nullable C string pointer to an Option<String>.
-unsafe fn cstr_opt(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        None
-    } else {
-        unsafe { Some(CStr::from_ptr(ptr).to_string_lossy().into_owned()) }
-    }
-}
-
 /// Parses a C string pointer as a JSON object.
 unsafe fn parse_json_object(ptr: *const c_char) -> Map<String, Value> {
-    if ptr.is_null() {
-        Map::new()
-    } else {
-        unsafe {
-            let s = CStr::from_ptr(ptr).to_string_lossy();
-            serde_json::from_str::<Map<String, Value>>(&s).unwrap_or_else(|_| Map::new())
-        }
-    }
+    unsafe { lossy(ptr) }
+        .and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok())
+        .unwrap_or_default()
 }
+
+/// Parses a C string pointer as a JSON value.
 unsafe fn parse_json_value(ptr: *const c_char) -> Value {
-    if ptr.is_null() {
-        Value::Null
-    } else {
-        unsafe {
-            let s = CStr::from_ptr(ptr).to_string_lossy();
-            serde_json::from_str::<Value>(&s).unwrap_or(Value::Null)
-        }
+    unsafe { lossy(ptr) }
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Parses an array of document JSON strings; anything that isn't a JSON
+/// object becomes an empty document.
+unsafe fn parse_documents(documents_json: *const *const c_char, len: usize) -> Vec<Document> {
+    unsafe { c_slice(documents_json, len) }
+        .iter()
+        .map(|&ptr| match unsafe { parse_json_value(ptr) } {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        })
+        .collect()
+}
+
+unsafe fn parse_escaped_special_tokens(ptr: *const c_char) -> BTreeMap<String, String> {
+    unsafe { parse_json_object(ptr) }
+        .into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+        .collect()
+}
+
+/// Reads a template string; absent means "not set".
+unsafe fn template_str<'a, S: InputStr>(s: S, field: &str) -> Result<&'a str, String> {
+    match unsafe { strict(s) } {
+        None => Ok(""),
+        Some(Ok(t)) => Ok(t),
+        Some(Err(_)) => Err(format!("{field} is not valid UTF-8")),
     }
 }
 
-unsafe fn convert_ctool(tool: &CTool) -> Tool {
+unsafe fn convert_ctool<S: InputStr>(tool: &CToolT<S>) -> Tool {
     Tool {
-        name: unsafe { CStr::from_ptr(tool.name).to_string_lossy().into_owned() },
-        description: unsafe {
-            CStr::from_ptr(tool.description)
-                .to_string_lossy()
-                .into_owned()
-        },
+        name: unsafe { lossy(tool.name) }.unwrap_or_default(),
+        description: unsafe { lossy(tool.description) }.unwrap_or_default(),
         parameters: unsafe { parse_json_object(tool.parameters_json) },
     }
 }
 
-unsafe fn convert_cimage(image: &CImage) -> Image {
+unsafe fn convert_cimage<S: InputStr>(image: &CImageT<S>) -> Image {
     Image {
-        template_placeholder: unsafe {
-            CStr::from_ptr(image.template_placeholder)
-                .to_string_lossy()
-                .into_owned()
-        },
+        template_placeholder: unsafe { lossy(image.template_placeholder) }.unwrap_or_default(),
     }
 }
 
-unsafe fn convert_ccontent(content: &CContent) -> Content {
-    let image = if content.image.is_null() {
-        None
-    } else {
-        Some(unsafe { convert_cimage(&*content.image) })
-    };
-    let document = if content.document_json.is_null() {
-        None
-    } else {
-        match unsafe { parse_json_value(content.document_json) } {
-            Value::Object(m) => Some(m),
-            _ => None,
-        }
+unsafe fn convert_ccontent<S: InputStr>(content: &CContentT<S>) -> Content {
+    let image = unsafe { content.image.as_ref() }.map(|i| unsafe { convert_cimage(i) });
+    let document = match unsafe { parse_json_value(content.document_json) } {
+        Value::Object(m) => Some(m),
+        _ => None,
     };
     let multipart = if content.multipart.is_null() {
         None
     } else {
-        let parts = unsafe { slice::from_raw_parts(content.multipart, content.multipart_len) };
         Some(
-            parts
+            unsafe { c_slice(content.multipart, content.multipart_len) }
                 .iter()
                 .map(|c| unsafe { convert_ccontent(c) })
                 .collect(),
@@ -1388,39 +1621,29 @@ unsafe fn convert_ccontent(content: &CContent) -> Content {
     };
     Content {
         content_type: map_content_type(content.content_type),
-        text: unsafe { cstr_opt(content.text) },
-        thinking: unsafe { cstr_opt(content.thinking) },
+        text: unsafe { lossy(content.text) },
+        thinking: unsafe { lossy(content.thinking) },
         image,
         document,
         multipart,
     }
 }
 
-unsafe fn convert_ctool_call(tc: &CToolCall) -> ToolCall {
+unsafe fn convert_ctool_call<S: InputStr>(tc: &CToolCallT<S>) -> ToolCall {
     ToolCall {
-        id: unsafe { CStr::from_ptr(tc.id).to_string_lossy().into_owned() },
-        name: unsafe { CStr::from_ptr(tc.name).to_string_lossy().into_owned() },
-        parameters: unsafe {
-            CStr::from_ptr(tc.parameters_json)
-                .to_string_lossy()
-                .into_owned()
-        },
+        id: unsafe { lossy(tc.id) }.unwrap_or_default(),
+        name: unsafe { lossy(tc.name) }.unwrap_or_default(),
+        parameters: unsafe { lossy(tc.parameters_json) }.unwrap_or_default(),
     }
 }
 
 unsafe fn convert_csource(source: &CSource) -> Source {
-    let tool_result_indices: Vec<usize> = if !source.tool_result_indices.is_null()
-        && source.tool_result_indices_len > 0
-    {
-        unsafe { slice::from_raw_parts(source.tool_result_indices, source.tool_result_indices_len) }
-            .to_vec()
-    } else {
-        Vec::new()
-    };
-
     Source {
         tool_call_index: source.tool_call_index,
-        tool_result_indices,
+        tool_result_indices: unsafe {
+            c_slice(source.tool_result_indices, source.tool_result_indices_len)
+        }
+        .to_vec(),
         // document_ids resolution isn't wired through the C FFI (the
         // parser can't be configured with a lookup table via C right now).
         // Rust callers should use `FilterOptions::with_message_history`.
@@ -1428,124 +1651,79 @@ unsafe fn convert_csource(source: &CSource) -> Source {
     }
 }
 
-unsafe fn convert_ccitation(cit: &CFilterCitation) -> FilterCitation {
-    let sources = if !cit.sources.is_null() && cit.sources_len > 0 {
-        unsafe { slice::from_raw_parts(cit.sources, cit.sources_len) }
-            .iter()
-            .map(|x| unsafe { convert_csource(x) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
+unsafe fn convert_ccitation<S: InputStr>(cit: &CFilterCitationT<S>) -> FilterCitation {
     FilterCitation {
         start_index: cit.start_index,
         end_index: cit.end_index,
-        text: unsafe { cstr_opt(cit.text).unwrap_or_default() },
-        sources,
+        text: unsafe { lossy(cit.text) }.unwrap_or_default(),
+        sources: unsafe { c_slice(cit.sources, cit.sources_len) }
+            .iter()
+            .map(|x| unsafe { convert_csource(x) })
+            .collect(),
         is_thinking: cit.is_thinking,
     }
 }
 
-unsafe fn convert_cmessage(msg: &CMessage) -> Message {
-    let contents = if !msg.content.is_null() && msg.content_len > 0 {
-        unsafe { slice::from_raw_parts(msg.content, msg.content_len) }
-            .iter()
-            .map(|c| unsafe { convert_ccontent(c) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let tool_calls = if !msg.tool_calls.is_null() && msg.tool_calls_len > 0 {
-        unsafe { slice::from_raw_parts(msg.tool_calls, msg.tool_calls_len) }
-            .iter()
-            .map(|c| unsafe { convert_ctool_call(c) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let citations = if !msg.citations.is_null() && msg.citations_len > 0 {
-        unsafe { slice::from_raw_parts(msg.citations, msg.citations_len) }
-            .iter()
-            .map(|c| unsafe { convert_ccitation(c) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
+unsafe fn convert_cmessage<S: InputStr>(msg: &CMessageT<S>) -> Message {
     Message {
         role: map_role(msg.role),
-        content: contents,
-        tool_calls,
-        tool_call_id: unsafe { cstr_opt(msg.tool_call_id) },
-        citations,
+        content: unsafe { c_slice(msg.content, msg.content_len) }
+            .iter()
+            .map(|c| unsafe { convert_ccontent(c) })
+            .collect(),
+        tool_calls: unsafe { c_slice(msg.tool_calls, msg.tool_calls_len) }
+            .iter()
+            .map(|c| unsafe { convert_ctool_call(c) })
+            .collect(),
+        tool_call_id: unsafe { lossy(msg.tool_call_id) },
+        citations: unsafe { c_slice(msg.citations, msg.citations_len) }
+            .iter()
+            .map(|c| unsafe { convert_ccitation(c) })
+            .collect(),
     }
 }
 
-unsafe fn convert_cmd3_options<'a>(opts: &CRenderCmd3Options) -> RenderCmd3Options<'a> {
-    let messages = if !opts.messages.is_null() && opts.messages_len > 0 {
-        unsafe { slice::from_raw_parts(opts.messages, opts.messages_len) }
-            .iter()
-            .map(|m| unsafe { convert_cmessage(m) })
-            .collect()
-    } else {
-        Vec::new()
-    };
+unsafe fn convert_cmessages<S: InputStr>(
+    messages: *const CMessageT<S>,
+    len: usize,
+) -> Vec<Message> {
+    unsafe { c_slice(messages, len) }
+        .iter()
+        .map(|m| unsafe { convert_cmessage(m) })
+        .collect()
+}
 
-    let documents: Vec<Document> = if !opts.documents_json.is_null() && opts.documents_len > 0 {
-        unsafe { slice::from_raw_parts(opts.documents_json, opts.documents_len) }
-            .iter()
-            .map(|&ptr| {
-                if ptr.is_null() {
-                    Map::new()
-                } else {
-                    match unsafe { parse_json_value(ptr) } {
-                        Value::Object(m) => m,
-                        _ => Map::new(),
-                    }
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+unsafe fn convert_ctools<S: InputStr>(tools: *const CToolT<S>, len: usize) -> Vec<Tool> {
+    unsafe { c_slice(tools, len) }
+        .iter()
+        .map(|t| unsafe { convert_ctool(t) })
+        .collect()
+}
 
-    let tools = if !opts.available_tools.is_null() && opts.available_tools_len > 0 {
-        unsafe { slice::from_raw_parts(opts.available_tools, opts.available_tools_len) }
-            .iter()
-            .map(|t| unsafe { convert_ctool(t) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let additional_template_fields =
-        unsafe { parse_json_object(opts.additional_template_fields_json) };
-    let escaped_special_tokens_raw = unsafe { parse_json_object(opts.escaped_special_tokens_json) };
-    let escaped_special_tokens = escaped_special_tokens_raw
-        .into_iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-        .collect();
-
+unsafe fn convert_cmd3_options<'a, S: InputStr>(
+    opts: &CRenderCmd3OptionsT<S>,
+) -> Result<RenderCmd3Options<'a>, String> {
     let mut rs_opts = RenderCmd3Options {
-        messages,
-        dev_instruction: unsafe { cstr_opt(opts.dev_instruction) },
-        documents,
-        available_tools: tools,
+        messages: unsafe { convert_cmessages(opts.messages, opts.messages_len) },
+        dev_instruction: unsafe { lossy(opts.dev_instruction) },
+        documents: unsafe { parse_documents(opts.documents_json, opts.documents_len) },
+        available_tools: unsafe { convert_ctools(opts.available_tools, opts.available_tools_len) },
         safety_mode: if opts.has_safety_mode {
             Some(map_safety_mode(opts.safety_mode))
         } else {
             None
         },
         skip_preamble: opts.skip_preamble,
-        response_prefix: unsafe { cstr_opt(opts.response_prefix) },
-        json_schema: unsafe { cstr_opt(opts.json_schema) },
+        response_prefix: unsafe { lossy(opts.response_prefix) },
+        json_schema: unsafe { lossy(opts.json_schema) },
         json_mode: opts.json_mode,
-        additional_template_fields,
-        escaped_special_tokens,
-        template_id: unsafe { cstr_opt(opts.template_id) },
+        additional_template_fields: unsafe {
+            parse_json_object(opts.additional_template_fields_json)
+        },
+        escaped_special_tokens: unsafe {
+            parse_escaped_special_tokens(opts.escaped_special_tokens_json)
+        },
+        template_id: unsafe { lossy(opts.template_id) },
         use_jinja: opts.use_jinja,
         ..Default::default()
     };
@@ -1558,80 +1736,42 @@ unsafe fn convert_cmd3_options<'a>(opts: &CRenderCmd3Options) -> RenderCmd3Optio
         rs_opts.reasoning_type = Some(map_reasoning_type(opts.reasoning_type));
     }
 
-    let template = unsafe { CStr::from_ptr(opts.template).to_str().unwrap() };
-    let template_jinja = unsafe { CStr::from_ptr(opts.template_jinja).to_str().unwrap() };
+    let template = unsafe { template_str(opts.template, "template") }?;
+    let template_jinja = unsafe { template_str(opts.template_jinja, "template_jinja") }?;
     if !template_jinja.is_empty() && opts.use_jinja {
-        return RenderCmd3Options {
+        return Ok(RenderCmd3Options {
             template_jinja,
             ..rs_opts
-        };
+        });
     }
     if !template.is_empty() && !opts.use_jinja {
-        return RenderCmd3Options {
+        return Ok(RenderCmd3Options {
             template,
             ..rs_opts
-        };
+        });
     }
-    rs_opts
+    Ok(rs_opts)
 }
 
-unsafe fn convert_cmd4_options<'a>(opts: &CRenderCmd4Options) -> RenderCmd4Options<'a> {
-    let messages = if !opts.messages.is_null() && opts.messages_len > 0 {
-        unsafe { slice::from_raw_parts(opts.messages, opts.messages_len) }
-            .iter()
-            .map(|m| unsafe { convert_cmessage(m) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let documents: Vec<Document> = if !opts.documents_json.is_null() && opts.documents_len > 0 {
-        unsafe { slice::from_raw_parts(opts.documents_json, opts.documents_len) }
-            .iter()
-            .map(|&ptr| {
-                if ptr.is_null() {
-                    Map::new()
-                } else {
-                    match unsafe { parse_json_value(ptr) } {
-                        Value::Object(m) => m,
-                        _ => Map::new(),
-                    }
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let tools = if !opts.available_tools.is_null() && opts.available_tools_len > 0 {
-        unsafe { slice::from_raw_parts(opts.available_tools, opts.available_tools_len) }
-            .iter()
-            .map(|t| unsafe { convert_ctool(t) })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let additional_template_fields =
-        unsafe { parse_json_object(opts.additional_template_fields_json) };
-    let escaped_special_tokens_raw = unsafe { parse_json_object(opts.escaped_special_tokens_json) };
-    let escaped_special_tokens = escaped_special_tokens_raw
-        .into_iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-        .collect();
-
+unsafe fn convert_cmd4_options<'a, S: InputStr>(
+    opts: &CRenderCmd4OptionsT<S>,
+) -> Result<RenderCmd4Options<'a>, String> {
     let mut rs_opts = RenderCmd4Options {
-        messages,
-        dev_instruction: unsafe { cstr_opt(opts.dev_instruction) },
-        platform_instruction: unsafe { cstr_opt(opts.platform_instruction) },
-        documents,
-        available_tools: tools,
-        response_prefix: unsafe { cstr_opt(opts.response_prefix) },
-        json_schema: unsafe { cstr_opt(opts.json_schema) },
+        messages: unsafe { convert_cmessages(opts.messages, opts.messages_len) },
+        dev_instruction: unsafe { lossy(opts.dev_instruction) },
+        platform_instruction: unsafe { lossy(opts.platform_instruction) },
+        documents: unsafe { parse_documents(opts.documents_json, opts.documents_len) },
+        available_tools: unsafe { convert_ctools(opts.available_tools, opts.available_tools_len) },
+        response_prefix: unsafe { lossy(opts.response_prefix) },
+        json_schema: unsafe { lossy(opts.json_schema) },
         json_mode: opts.json_mode,
-        additional_template_fields,
-        escaped_special_tokens,
-        template_id: unsafe { cstr_opt(opts.template_id) },
+        additional_template_fields: unsafe {
+            parse_json_object(opts.additional_template_fields_json)
+        },
+        escaped_special_tokens: unsafe {
+            parse_escaped_special_tokens(opts.escaped_special_tokens_json)
+        },
+        template_id: unsafe { lossy(opts.template_id) },
         use_jinja: opts.use_jinja,
         ..Default::default()
     };
@@ -1641,22 +1781,63 @@ unsafe fn convert_cmd4_options<'a>(opts: &CRenderCmd4Options) -> RenderCmd4Optio
     if opts.has_reasoning_type {
         rs_opts.reasoning_type = Some(map_reasoning_type(opts.reasoning_type));
     }
-    let template = unsafe { CStr::from_ptr(opts.template).to_str().unwrap() };
-    let template_jinja = unsafe { CStr::from_ptr(opts.template_jinja).to_str().unwrap() };
+    let template = unsafe { template_str(opts.template, "template") }?;
+    let template_jinja = unsafe { template_str(opts.template_jinja, "template_jinja") }?;
     if !template_jinja.is_empty() {
         rs_opts.template_jinja = template_jinja;
     }
     if !template.is_empty() && !opts.use_jinja {
         rs_opts.template = template;
     }
-    rs_opts
+    Ok(rs_opts)
 }
 
 // ============================================================================
 // Templating FFI functions
 // ============================================================================
 
+/// Wraps a render outcome in a result struct. A legacy `char*` result that
+/// would contain NUL is replaced by a fixed message, as it always has been.
+fn render_result<S: OutputStr>(rendered: Result<String, String>) -> *mut CRenderResultT<S> {
+    let response = match rendered {
+        Ok(s) => CRenderResultT {
+            result: S::try_new(s)
+                .unwrap_or_else(|| out_str("result contained null bytes".to_owned())),
+            error: ptr::null_mut(),
+        },
+        Err(e) => CRenderResultT::from_error(error_c_string(&e)),
+    };
+    Box::into_raw(Box::new(response))
+}
+
+unsafe fn render_cmd3_from_c<S: InputStr>(
+    opts: *const CRenderCmd3OptionsT<S>,
+) -> Result<String, String> {
+    let opts = unsafe { opts.as_ref() }.ok_or_else(|| "null options pointer".to_owned())?;
+    let rust_opts = unsafe { convert_cmd3_options(opts) }?;
+    render_cmd3(&rust_opts).map_err(|e| e.to_string())
+}
+
+unsafe fn render_cmd4_from_c<S: InputStr>(
+    opts: *const CRenderCmd4OptionsT<S>,
+    cmd5: bool,
+) -> Result<String, String> {
+    let opts = unsafe { opts.as_ref() }.ok_or_else(|| "null options pointer".to_owned())?;
+    let rust_opts = unsafe { convert_cmd4_options(opts) }?;
+    let rendered = if cmd5 {
+        render_cmd5(&rust_opts)
+    } else {
+        render_cmd4(&rust_opts)
+    };
+    rendered.map_err(|e| e.to_string())
+}
+
 /// Renders CMD3 template and returns a struct with result or error.
+///
+/// Deprecated: a NUL truncates the input strings, and a rendered prompt
+/// containing NUL is replaced by an error message. Use
+/// `melody_render_cmd3_with_len`.
+///
 /// # Safety
 /// Caller must free return value with `melody_render_result_free`.
 ///
@@ -1664,43 +1845,35 @@ unsafe fn convert_cmd4_options<'a>(opts: &CRenderCmd4Options) -> RenderCmd4Optio
 /// Returns a result struct with either the rendered output or an error message.
 /// If a panic occurs, returns a result struct with an error describing the panic.
 #[unsafe(no_mangle)]
-#[allow(clippy::missing_panics_doc)]
 pub unsafe extern "C" fn melody_render_cmd3(opts: *const CRenderCmd3Options) -> *mut CRenderResult {
-    catch_panic_render_result(AssertUnwindSafe(|| {
-        if opts.is_null() {
-            let err = CString::new("null options pointer")
-                .unwrap_or_else(|_| CString::new("null options").unwrap())
-                .into_raw();
-            return Box::into_raw(Box::new(CRenderResult {
-                result: std::ptr::null_mut(),
-                error: err,
-            }));
-        }
-        let rust_opts = unsafe { convert_cmd3_options(&*opts) };
-        match render_cmd3(&rust_opts) {
-            Ok(s) => {
-                let result = CString::new(s)
-                    .unwrap_or_else(|_| CString::new("result contained null bytes").unwrap())
-                    .into_raw();
-                Box::into_raw(Box::new(CRenderResult {
-                    result,
-                    error: std::ptr::null_mut(),
-                }))
-            }
-            Err(e) => {
-                let error = CString::new(e.to_string())
-                    .unwrap_or_else(|_| CString::new("error message contained null bytes").unwrap())
-                    .into_raw();
-                Box::into_raw(Box::new(CRenderResult {
-                    result: std::ptr::null_mut(),
-                    error,
-                }))
-            }
-        }
+    catch_panic(AssertUnwindSafe(|| {
+        render_result(unsafe { render_cmd3_from_c(opts) })
+    }))
+}
+
+/// Renders CMD3 template from options with length-delimited strings.
+///
+/// # Safety
+/// Caller must free return value with `melody_render_result_free_with_len`.
+///
+/// # Returns
+/// Returns a result struct with either the rendered output (byte-for-byte,
+/// including any NUL) or an error message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_render_cmd3_with_len(
+    opts: *const CRenderCmd3OptionsWithLen,
+) -> *mut CRenderResultWithLen {
+    catch_panic(AssertUnwindSafe(|| {
+        render_result(unsafe { render_cmd3_from_c(opts) })
     }))
 }
 
 /// Renders CMD4 template and returns a struct with result or error.
+///
+/// Deprecated: a NUL truncates the input strings, and a rendered prompt
+/// containing NUL is replaced by an error message. Use
+/// `melody_render_cmd4_with_len`.
+///
 /// # Safety
 /// Caller must free return value with `melody_render_result_free`.
 ///
@@ -1708,39 +1881,26 @@ pub unsafe extern "C" fn melody_render_cmd3(opts: *const CRenderCmd3Options) -> 
 /// Returns a result struct with either the rendered output or an error message.
 /// If a panic occurs, returns a result struct with an error describing the panic.
 #[unsafe(no_mangle)]
-#[allow(clippy::missing_panics_doc)]
 pub unsafe extern "C" fn melody_render_cmd4(opts: *const CRenderCmd4Options) -> *mut CRenderResult {
-    catch_panic_render_result(AssertUnwindSafe(|| {
-        if opts.is_null() {
-            let err = CString::new("null options pointer")
-                .unwrap_or_else(|_| CString::new("null options").unwrap())
-                .into_raw();
-            return Box::into_raw(Box::new(CRenderResult {
-                result: std::ptr::null_mut(),
-                error: err,
-            }));
-        }
-        let rust_opts = unsafe { convert_cmd4_options(&*opts) };
-        match render_cmd4(&rust_opts) {
-            Ok(s) => {
-                let result = CString::new(s)
-                    .unwrap_or_else(|_| CString::new("result contained null bytes").unwrap())
-                    .into_raw();
-                Box::into_raw(Box::new(CRenderResult {
-                    result,
-                    error: std::ptr::null_mut(),
-                }))
-            }
-            Err(e) => {
-                let error = CString::new(e.to_string())
-                    .unwrap_or_else(|_| CString::new("error message contained null bytes").unwrap())
-                    .into_raw();
-                Box::into_raw(Box::new(CRenderResult {
-                    result: std::ptr::null_mut(),
-                    error,
-                }))
-            }
-        }
+    catch_panic(AssertUnwindSafe(|| {
+        render_result(unsafe { render_cmd4_from_c(opts, false) })
+    }))
+}
+
+/// Renders CMD4 template from options with length-delimited strings.
+///
+/// # Safety
+/// Caller must free return value with `melody_render_result_free_with_len`.
+///
+/// # Returns
+/// Returns a result struct with either the rendered output (byte-for-byte,
+/// including any NUL) or an error message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_render_cmd4_with_len(
+    opts: *const CRenderCmd4OptionsWithLen,
+) -> *mut CRenderResultWithLen {
+    catch_panic(AssertUnwindSafe(|| {
+        render_result(unsafe { render_cmd4_from_c(opts, false) })
     }))
 }
 
@@ -1749,6 +1909,10 @@ pub unsafe extern "C" fn melody_render_cmd4(opts: *const CRenderCmd4Options) -> 
 /// CMD5 shares its option layout with CMD4 (`CRenderCmd5Options` is a typedef
 /// alias for `CRenderCmd4Options`); only the underlying jinja template differs.
 ///
+/// Deprecated: a NUL truncates the input strings, and a rendered prompt
+/// containing NUL is replaced by an error message. Use
+/// `melody_render_cmd5_with_len`.
+///
 /// # Safety
 /// Caller must free return value with `melody_render_result_free`.
 ///
@@ -1756,39 +1920,26 @@ pub unsafe extern "C" fn melody_render_cmd4(opts: *const CRenderCmd4Options) -> 
 /// Returns a result struct with either the rendered output or an error message.
 /// If a panic occurs, returns a result struct with an error describing the panic.
 #[unsafe(no_mangle)]
-#[allow(clippy::missing_panics_doc)]
 pub unsafe extern "C" fn melody_render_cmd5(opts: *const CRenderCmd5Options) -> *mut CRenderResult {
-    catch_panic_render_result(AssertUnwindSafe(|| {
-        if opts.is_null() {
-            let err = CString::new("null options pointer")
-                .unwrap_or_else(|_| CString::new("null options").unwrap())
-                .into_raw();
-            return Box::into_raw(Box::new(CRenderResult {
-                result: std::ptr::null_mut(),
-                error: err,
-            }));
-        }
-        let rust_opts = unsafe { convert_cmd4_options(&*opts) };
-        match render_cmd5(&rust_opts) {
-            Ok(s) => {
-                let result = CString::new(s)
-                    .unwrap_or_else(|_| CString::new("result contained null bytes").unwrap())
-                    .into_raw();
-                Box::into_raw(Box::new(CRenderResult {
-                    result,
-                    error: std::ptr::null_mut(),
-                }))
-            }
-            Err(e) => {
-                let error = CString::new(e.to_string())
-                    .unwrap_or_else(|_| CString::new("error message contained null bytes").unwrap())
-                    .into_raw();
-                Box::into_raw(Box::new(CRenderResult {
-                    result: std::ptr::null_mut(),
-                    error,
-                }))
-            }
-        }
+    catch_panic(AssertUnwindSafe(|| {
+        render_result(unsafe { render_cmd4_from_c(opts, true) })
+    }))
+}
+
+/// Renders CMD5 template from options with length-delimited strings.
+///
+/// # Safety
+/// Caller must free return value with `melody_render_result_free_with_len`.
+///
+/// # Returns
+/// Returns a result struct with either the rendered output (byte-for-byte,
+/// including any NUL) or an error message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_render_cmd5_with_len(
+    opts: *const CRenderCmd5OptionsWithLen,
+) -> *mut CRenderResultWithLen {
+    catch_panic(AssertUnwindSafe(|| {
+        render_result(unsafe { render_cmd4_from_c(opts, true) })
     }))
 }
 
@@ -1796,32 +1947,30 @@ pub unsafe extern "C" fn melody_render_cmd5(opts: *const CRenderCmd5Options) -> 
 ///
 /// Unary only — feed the complete model output, not streaming chunks.
 ///
+/// Deprecated: a NUL truncates the text, and output strings containing NUL
+/// come back empty. Use `melody_parse_vision_generation_with_len`.
+///
 /// # Safety
 /// Caller must free the return value with `melody_vision_generation_free`.
 /// `text` must be a valid null-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
-#[allow(clippy::missing_panics_doc)]
 pub unsafe extern "C" fn melody_parse_vision_generation(
     text: *const c_char,
 ) -> *mut CVisionGenerationResponse {
-    catch_panic_vision_generation(AssertUnwindSafe(|| {
-        if text.is_null() {
-            return vision_generation_error("null text pointer");
-        }
-        let Ok(text) = (unsafe { CStr::from_ptr(text).to_str() }) else {
-            return vision_generation_error("text is not valid UTF-8");
-        };
-        match parse_vision_generation(text) {
-            Ok(parsed) => {
-                let result = unsafe { convert_vision_generation_to_c(parsed) };
-                Box::into_raw(Box::new(CVisionGenerationResponse {
-                    result,
-                    error: std::ptr::null_mut(),
-                }))
-            }
-            Err(e) => vision_generation_error(&e.to_string()),
-        }
-    }))
+    unsafe { parse_vision_from_c(text, false) }
+}
+
+/// Like `melody_parse_vision_generation`, but takes and returns
+/// length-delimited strings.
+///
+/// # Safety
+/// Caller must free the return value with `melody_vision_generation_free_with_len`.
+/// `text` must be a valid `MelodyStr` holding UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_parse_vision_generation_with_len(
+    text: MelodyStr,
+) -> *mut CVisionGenerationResponseWithLen {
+    unsafe { parse_vision_from_c(text, false) }
 }
 
 /// Like `melody_parse_vision_generation`, but tolerates a generation cut off
@@ -1829,93 +1978,111 @@ pub unsafe extern "C" fn melody_parse_vision_generation(
 /// erroring. Only call this when the caller already knows generation stopped due to
 /// a token limit — a bad `bbox` on a *closed* element still errors.
 ///
+/// Deprecated: use `melody_parse_truncated_vision_generation_with_len`.
+///
 /// # Safety
 /// Caller must free the return value with `melody_vision_generation_free`.
 /// `text` must be a valid null-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
-#[allow(clippy::missing_panics_doc)]
 pub unsafe extern "C" fn melody_parse_truncated_vision_generation(
     text: *const c_char,
 ) -> *mut CVisionGenerationResponse {
-    catch_panic_vision_generation(AssertUnwindSafe(|| {
-        if text.is_null() {
+    unsafe { parse_vision_from_c(text, true) }
+}
+
+/// Like `melody_parse_truncated_vision_generation`, but takes and returns
+/// length-delimited strings.
+///
+/// # Safety
+/// Caller must free the return value with `melody_vision_generation_free_with_len`.
+/// `text` must be a valid `MelodyStr` holding UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_parse_truncated_vision_generation_with_len(
+    text: MelodyStr,
+) -> *mut CVisionGenerationResponseWithLen {
+    unsafe { parse_vision_from_c(text, true) }
+}
+
+unsafe fn parse_vision_from_c<I: InputStr, O: OutputStr>(
+    text: I,
+    truncated: bool,
+) -> *mut CVisionGenerationResponseT<O> {
+    catch_panic(AssertUnwindSafe(|| {
+        let Some(text) = (unsafe { strict(text) }) else {
             return vision_generation_error("null text pointer");
-        }
-        let Ok(text) = (unsafe { CStr::from_ptr(text).to_str() }) else {
+        };
+        let Ok(text) = text else {
             return vision_generation_error("text is not valid UTF-8");
         };
-        match parse_truncated_vision_generation(text) {
-            Ok(parsed) => {
-                let result = unsafe { convert_vision_generation_to_c(parsed) };
-                Box::into_raw(Box::new(CVisionGenerationResponse {
-                    result,
-                    error: std::ptr::null_mut(),
-                }))
-            }
+        let parsed = if truncated {
+            parse_truncated_vision_generation(text)
+        } else {
+            parse_vision_generation(text)
+        };
+        match parsed {
+            Ok(parsed) => Box::into_raw(Box::new(CVisionGenerationResponseT {
+                result: unsafe { convert_vision_generation_to_c(parsed) },
+                error: ptr::null_mut(),
+            })),
             Err(e) => vision_generation_error(&e.to_string()),
         }
     }))
 }
 
-fn vision_generation_error(msg: &str) -> *mut CVisionGenerationResponse {
-    let error = CString::new(msg)
-        .unwrap_or_else(|_| CString::new("error message contained null bytes").unwrap())
-        .into_raw();
-    Box::into_raw(Box::new(CVisionGenerationResponse {
-        result: std::ptr::null_mut(),
-        error,
-    }))
+fn vision_generation_error<S>(msg: &str) -> *mut CVisionGenerationResponseT<S> {
+    Box::into_raw(Box::new(CVisionGenerationResponseT::from_error(
+        error_c_string(msg),
+    )))
 }
 
-fn c_string_or_empty(s: String) -> *mut c_char {
-    CString::new(s)
-        .unwrap_or_else(|_| CString::new("").unwrap())
-        .into_raw()
+/// Allocates a vision output string. A legacy `char*` that would contain NUL
+/// becomes empty, as it always has.
+fn vision_str<S: OutputStr>(s: String) -> S {
+    S::try_new(s).unwrap_or_else(|| out_str(String::new()))
 }
 
-fn opt_c_string(s: Option<String>) -> *mut c_char {
-    s.map_or(std::ptr::null_mut(), c_string_or_empty)
+fn vision_opt_str<S: OutputStr>(s: Option<String>) -> S {
+    s.map_or(S::ABSENT, vision_str)
 }
 
 /// Converts a [`VisionGeneration`] to its C representation.
 ///
 /// # Safety
-/// The returned pointer must be freed with `melody_vision_generation_free`.
-unsafe fn convert_vision_generation_to_c(parsed: VisionGeneration) -> *mut CVisionGeneration {
+/// The returned pointer must be freed with the matching vision free function.
+unsafe fn convert_vision_generation_to_c<S: OutputStr>(
+    parsed: VisionGeneration,
+) -> *mut CVisionGenerationT<S> {
     let segments_len = parsed.segments.len();
-    let segments = if segments_len > 0 {
-        let c_segments: Vec<CVisionSegment> = parsed
+    let segments = into_raw_array(
+        parsed
             .segments
             .into_iter()
             .map(|seg| unsafe { convert_vision_segment_to_c(seg) })
-            .collect();
-        Box::into_raw(c_segments.into_boxed_slice()).cast::<CVisionSegment>()
-    } else {
-        std::ptr::null_mut()
-    };
-    Box::into_raw(Box::new(CVisionGeneration {
+            .collect(),
+    );
+    Box::into_raw(Box::new(CVisionGenerationT {
         segments,
         segments_len,
     }))
 }
 
-unsafe fn convert_vision_segment_to_c(segment: VisionSegment) -> CVisionSegment {
+unsafe fn convert_vision_segment_to_c<S: OutputStr>(segment: VisionSegment) -> CVisionSegmentT<S> {
     match segment {
-        VisionSegment::Text { text } => CVisionSegment {
+        VisionSegment::Text { text } => CVisionSegmentT {
             type_: CVisionSegmentType::Text,
-            text: c_string_or_empty(text),
-            element: std::ptr::null_mut(),
+            text: vision_str(text),
+            element: ptr::null_mut(),
         },
-        VisionSegment::Element { element } => CVisionSegment {
+        VisionSegment::Element { element } => CVisionSegmentT {
             type_: CVisionSegmentType::Element,
-            text: std::ptr::null_mut(),
+            text: S::ABSENT,
             element: Box::into_raw(Box::new(unsafe { convert_vision_element_to_c(element) })),
         },
     }
 }
 
-unsafe fn convert_vision_element_to_c(element: VisionElement) -> CVisionElement {
-    let bbox = element.bbox.map_or(std::ptr::null_mut(), |b| {
+unsafe fn convert_vision_element_to_c<S: OutputStr>(element: VisionElement) -> CVisionElementT<S> {
+    let bbox = element.bbox.map_or(ptr::null_mut(), |b| {
         Box::into_raw(Box::new(CVisionBBox {
             top_left_x: b.top_left_x,
             top_left_y: b.top_left_y,
@@ -1924,12 +2091,12 @@ unsafe fn convert_vision_element_to_c(element: VisionElement) -> CVisionElement 
         }))
     });
 
-    CVisionElement {
-        element_type: c_string_or_empty(element.element_type),
+    CVisionElementT {
+        element_type: vision_str(element.element_type),
         bbox,
-        description: opt_c_string(element.description),
-        title: opt_c_string(element.title),
-        html: opt_c_string(element.html),
+        description: vision_opt_str(element.description),
+        title: vision_opt_str(element.title),
+        html: vision_opt_str(element.html),
         truncated: element.truncated,
     }
 }
@@ -1940,58 +2107,45 @@ unsafe fn convert_vision_element_to_c(element: VisionElement) -> CVisionElement 
 /// `res` must be a valid pointer returned from `melody_parse_vision_generation`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn melody_vision_generation_free(res: *mut CVisionGenerationResponse) {
+    unsafe { free_vision_generation_response(res) };
+}
+
+/// Frees a `CVisionGenerationResponseWithLen` and all nested allocations.
+///
+/// # Safety
+/// `res` must be a valid pointer returned from
+/// `melody_parse_vision_generation_with_len` or
+/// `melody_parse_truncated_vision_generation_with_len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_vision_generation_free_with_len(
+    res: *mut CVisionGenerationResponseWithLen,
+) {
+    unsafe { free_vision_generation_response(res) };
+}
+
+unsafe fn free_vision_generation_response<S: OutputStr>(res: *mut CVisionGenerationResponseT<S>) {
     if res.is_null() {
         return;
     }
     unsafe {
-        let res_box = Box::from_raw(res);
-        if !res_box.error.is_null() {
-            let _ = CString::from_raw(res_box.error);
+        let res = Box::from_raw(res);
+        OutputStr::free(res.error);
+        if res.result.is_null() {
+            return;
         }
-        if !res_box.result.is_null() {
-            free_vision_generation(res_box.result);
-        }
-    }
-}
-
-unsafe fn free_vision_generation(ptr: *mut CVisionGeneration) {
-    unsafe {
-        let parsed = Box::from_raw(ptr);
-        if !parsed.segments.is_null() && parsed.segments_len > 0 {
-            let segments = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                parsed.segments,
-                parsed.segments_len,
-            ))
-            .into_vec();
-            for seg in segments {
-                if !seg.text.is_null() {
-                    let _ = CString::from_raw(seg.text);
+        let parsed = Box::from_raw(res.result);
+        for seg in take_raw_array(parsed.segments, parsed.segments_len) {
+            OutputStr::free(seg.text);
+            if !seg.element.is_null() {
+                let el = Box::from_raw(seg.element);
+                OutputStr::free(el.element_type);
+                if !el.bbox.is_null() {
+                    drop(Box::from_raw(el.bbox));
                 }
-                if !seg.element.is_null() {
-                    free_vision_element(seg.element);
-                }
+                OutputStr::free(el.description);
+                OutputStr::free(el.title);
+                OutputStr::free(el.html);
             }
-        }
-    }
-}
-
-unsafe fn free_vision_element(ptr: *mut CVisionElement) {
-    unsafe {
-        let el = Box::from_raw(ptr);
-        if !el.element_type.is_null() {
-            let _ = CString::from_raw(el.element_type);
-        }
-        if !el.bbox.is_null() {
-            let _ = Box::from_raw(el.bbox);
-        }
-        if !el.description.is_null() {
-            let _ = CString::from_raw(el.description);
-        }
-        if !el.title.is_null() {
-            let _ = CString::from_raw(el.title);
-        }
-        if !el.html.is_null() {
-            let _ = CString::from_raw(el.html);
         }
     }
 }
@@ -2002,24 +2156,33 @@ unsafe fn free_vision_element(ptr: *mut CVisionElement) {
 /// `res` must be a valid pointer returned from a melody render function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn melody_render_result_free(res: *mut CRenderResult) {
+    unsafe { free_render_result(res) };
+}
+
+/// Frees a `CRenderResultWithLen` struct and its strings.
+///
+/// # Safety
+/// `res` must be a valid pointer returned from a melody `_with_len` render
+/// function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_render_result_free_with_len(res: *mut CRenderResultWithLen) {
+    unsafe { free_render_result(res) };
+}
+
+unsafe fn free_render_result<S: OutputStr>(res: *mut CRenderResultT<S>) {
     if res.is_null() {
         return;
     }
     unsafe {
-        let res_box = Box::from_raw(res);
-        if !res_box.result.is_null() {
-            let _ = CString::from_raw(res_box.result);
-        }
-        if !res_box.error.is_null() {
-            let _ = CString::from_raw(res_box.error);
-        }
+        let res = Box::from_raw(res);
+        OutputStr::free(res.result);
+        OutputStr::free(res.error);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
 
     fn empty_cmd4_c_options(
         template: &str,
@@ -2066,18 +2229,79 @@ mod tests {
         (opts, c_template, c_template_jinja, c_template_id)
     }
 
+    fn input(s: &str) -> MelodyStr {
+        MelodyStr {
+            ptr: s.as_ptr(),
+            len: s.len(),
+        }
+    }
+
+    fn cmd4_with_len_options(
+        messages: &[CMessageWithLen],
+        template_id: &str,
+    ) -> CRenderCmd4OptionsWithLen {
+        CRenderCmd4OptionsWithLen {
+            messages: messages.as_ptr(),
+            messages_len: messages.len(),
+            template_id: input(template_id),
+            template: MelodyStr::ABSENT,
+            template_jinja: MelodyStr::ABSENT,
+            use_jinja: false,
+            dev_instruction: MelodyStr::ABSENT,
+            platform_instruction: MelodyStr::ABSENT,
+            documents_json: ptr::null(),
+            documents_len: 0,
+            available_tools: ptr::null(),
+            available_tools_len: 0,
+            grounding: CGrounding::Disabled,
+            has_grounding: false,
+            reasoning_type: CReasoningType::Disabled,
+            has_reasoning_type: false,
+            response_prefix: MelodyStr::ABSENT,
+            json_schema: MelodyStr::ABSENT,
+            json_mode: false,
+            additional_template_fields_json: ptr::null(),
+            escaped_special_tokens_json: ptr::null(),
+        }
+    }
+
+    fn text_content(text: &str) -> CContentWithLen {
+        CContentWithLen {
+            content_type: CContentType::Text,
+            text: input(text),
+            thinking: MelodyStr::ABSENT,
+            image: ptr::null(),
+            document_json: ptr::null(),
+            multipart: ptr::null(),
+            multipart_len: 0,
+        }
+    }
+
+    fn user_message(content: &[CContentWithLen]) -> CMessageWithLen {
+        CMessageWithLen {
+            role: CRole::User,
+            content: content.as_ptr(),
+            content_len: content.len(),
+            tool_calls: ptr::null(),
+            tool_calls_len: 0,
+            tool_call_id: MelodyStr::ABSENT,
+            citations: ptr::null(),
+            citations_len: 0,
+        }
+    }
+
     #[test]
     fn test_convert_cmd4_options_preserves_template_jinja_without_use_jinja() {
         let custom = "CUSTOM_CMD5_TEMPLATE_OUTPUT";
         let (opts, _t, _tj) = empty_cmd4_c_options("", custom, false);
-        let rust_opts = unsafe { convert_cmd4_options(&opts) };
+        let rust_opts = unsafe { convert_cmd4_options(&opts) }.unwrap();
         assert_eq!(rust_opts.template_jinja, custom);
     }
 
     #[test]
     fn test_render_cmd5_rejects_liquid_template_after_ffi_conversion() {
         let (opts, _t, _tj) = empty_cmd4_c_options("{% liquid %}", "", false);
-        let rust_opts = unsafe { convert_cmd4_options(&opts) };
+        let rust_opts = unsafe { convert_cmd4_options(&opts) }.unwrap();
         let err = render_cmd5(&rust_opts).unwrap_err();
         assert!(
             err.to_string()
@@ -2090,7 +2314,7 @@ mod tests {
     fn test_render_cmd5_uses_template_jinja_after_ffi_conversion_without_use_jinja() {
         let custom = "CUSTOM_CMD5_TEMPLATE_OUTPUT";
         let (opts, _t, _tj) = empty_cmd4_c_options("", custom, false);
-        let rust_opts = unsafe { convert_cmd4_options(&opts) };
+        let rust_opts = unsafe { convert_cmd4_options(&opts) }.unwrap();
         let rendered = render_cmd5(&rust_opts).unwrap();
         assert_eq!(rendered, custom);
     }
@@ -2099,7 +2323,7 @@ mod tests {
     fn test_render_cmd5_template_id_ignores_leftover_liquid_template_after_ffi_conversion() {
         let (opts, _t, _tj, _tid) =
             empty_cmd4_c_options_with_template_id("{% liquid %}", "", false, Some("cmd5"));
-        let rust_opts = unsafe { convert_cmd4_options(&opts) };
+        let rust_opts = unsafe { convert_cmd4_options(&opts) }.unwrap();
         let rendered = render_cmd5(&rust_opts).unwrap();
         assert!(
             rendered.contains("CHATBOT"),
@@ -2109,7 +2333,7 @@ mod tests {
 
     #[test]
     fn test_catch_panic_aggregated_result_catches_panic() {
-        let result_ptr = catch_panic_aggregated_result(|| {
+        let result_ptr = catch_panic::<CAggregatedResultResponse>(|| {
             panic!("test panic message");
         });
 
@@ -2129,11 +2353,11 @@ mod tests {
 
     #[test]
     fn test_catch_panic_aggregated_result_success() {
-        let result_ptr = catch_panic_aggregated_result(|| {
+        let result_ptr = catch_panic(|| {
             let c_result = unsafe { convert_aggregated_to_c(FilterAggregatedResult::default()) };
             Box::into_raw(Box::new(CAggregatedResultResponse {
                 result: c_result,
-                error: std::ptr::null_mut(),
+                error: ptr::null_mut(),
             }))
         });
 
@@ -2145,6 +2369,113 @@ mod tests {
             assert!(result.error.is_null());
 
             melody_aggregated_result_free(result_ptr);
+        }
+    }
+
+    #[test]
+    fn test_panic_message_with_nul_is_escaped() {
+        let result_ptr = catch_panic::<CRenderResult>(|| panic!("bad\0input"));
+        unsafe {
+            let error_str = CStr::from_ptr((*result_ptr).error).to_str().unwrap();
+            assert_eq!(error_str, "Rust panic: bad\\0input");
+            melody_render_result_free(result_ptr);
+        }
+    }
+
+    #[test]
+    fn test_render_cmd4_with_len_preserves_nul_in_message() {
+        let content = [text_content("before\0after")];
+        let messages = [user_message(&content)];
+        let opts = cmd4_with_len_options(&messages, "cmd4");
+        unsafe {
+            let res = melody_render_cmd4_with_len(&opts);
+            assert!((*res).error.is_null());
+            let rendered = (*res).result.to_str_strict().unwrap().unwrap();
+            assert!(rendered.contains("before\0after"), "{rendered:?}");
+            melody_render_result_free_with_len(res);
+        }
+    }
+
+    #[test]
+    fn test_render_with_len_invalid_template_utf8_is_an_error() {
+        let bytes = [0xff_u8];
+        let mut opts = cmd4_with_len_options(&[], "");
+        opts.template_id = MelodyStr::ABSENT;
+        opts.template_jinja = MelodyStr {
+            ptr: bytes.as_ptr(),
+            len: bytes.len(),
+        };
+        unsafe {
+            let res = melody_render_cmd4_with_len(&opts);
+            assert!((*res).result.ptr.is_null());
+            let error_str = CStr::from_ptr((*res).error).to_str().unwrap();
+            assert!(error_str.contains("template_jinja"), "{error_str}");
+            melody_render_result_free_with_len(res);
+        }
+    }
+
+    #[test]
+    fn test_filter_with_len_preserves_nul_in_content() {
+        unsafe {
+            let filter = melody_filter_new(ptr::null());
+            let mut content = Vec::new();
+            for token in ["hello\0", "\0world"] {
+                let res = melody_filter_write_decoded_with_len(filter, input(token));
+                assert!((*res).error.is_null());
+                if let Some(bytes) = (*(*res).result).content.as_bytes() {
+                    content.extend_from_slice(bytes);
+                }
+                melody_aggregated_result_free_with_len(res);
+            }
+            let res = melody_filter_flush_partials_with_len(filter);
+            if let Some(bytes) = (*(*res).result).content.as_bytes() {
+                content.extend_from_slice(bytes);
+            }
+            melody_aggregated_result_free_with_len(res);
+            melody_filter_free(filter);
+            assert_eq!(content, b"hello\0\0world");
+        }
+    }
+
+    #[test]
+    fn test_filter_write_decoded_with_len_absent_token_returns_null() {
+        unsafe {
+            let filter = melody_filter_new(ptr::null());
+            assert!(melody_filter_write_decoded_with_len(filter, MelodyStr::ABSENT).is_null());
+            melody_filter_free(filter);
+        }
+    }
+
+    #[test]
+    fn test_vision_with_len_preserves_nul_in_text() {
+        unsafe {
+            let res = melody_parse_vision_generation_with_len(input("a\0b"));
+            assert!((*res).error.is_null());
+            let generation = &*(*res).result;
+            let segments = c_slice(generation.segments, generation.segments_len);
+            let text: Vec<u8> = segments
+                .iter()
+                .filter_map(|s| s.text.as_bytes())
+                .flatten()
+                .copied()
+                .collect();
+            assert_eq!(text, b"a\0b");
+            melody_vision_generation_free_with_len(res);
+        }
+    }
+
+    #[test]
+    fn test_vision_with_len_rejects_invalid_utf8() {
+        let bytes = [b'a', 0xff];
+        unsafe {
+            let res = melody_parse_vision_generation_with_len(MelodyStr {
+                ptr: bytes.as_ptr(),
+                len: bytes.len(),
+            });
+            assert!((*res).result.is_null());
+            let error_str = CStr::from_ptr((*res).error).to_str().unwrap();
+            assert_eq!(error_str, "text is not valid UTF-8");
+            melody_vision_generation_free_with_len(res);
         }
     }
 }

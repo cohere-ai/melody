@@ -166,16 +166,10 @@ func (opts *FilterOptions) WithChunkSize(size int) *FilterOptions {
 // WithInclusiveStops sets inclusive stop sequences
 func (opts *FilterOptions) WithInclusiveStops(stops []string) *FilterOptions {
 	if opts.ptr != nil && len(stops) > 0 {
-		cStops := make([]*C.char, len(stops))
-		for i, stop := range stops {
-			cStops[i] = C.CString(stop)
-		}
-		C.melody_filter_options_with_inclusive_stops(opts.ptr, (**C.char)(unsafe.Pointer(&cStops[0])), C.size_t(len(stops)))
-
-		// Free all C strings after the call
-		for _, cStr := range cStops {
-			C.free(unsafe.Pointer(cStr))
-		}
+		var a cAllocator
+		defer a.FreeAll()
+		cStops, n := buildCMelodyStrs(&a, stops)
+		C.melody_filter_options_with_inclusive_stops_with_len(opts.ptr, cStops, n)
 	}
 	return opts
 }
@@ -183,16 +177,10 @@ func (opts *FilterOptions) WithInclusiveStops(stops []string) *FilterOptions {
 // WithExclusiveStops sets exclusive stop sequences
 func (opts *FilterOptions) WithExclusiveStops(stops []string) *FilterOptions {
 	if opts.ptr != nil && len(stops) > 0 {
-		cStops := make([]*C.char, len(stops))
-		for i, stop := range stops {
-			cStops[i] = C.CString(stop)
-		}
-		C.melody_filter_options_with_exclusive_stops(opts.ptr, (**C.char)(unsafe.Pointer(&cStops[0])), C.size_t(len(stops)))
-
-		// Free all C strings after the call
-		for _, cStr := range cStops {
-			C.free(unsafe.Pointer(cStr))
-		}
+		var a cAllocator
+		defer a.FreeAll()
+		cStops, n := buildCMelodyStrs(&a, stops)
+		C.melody_filter_options_with_exclusive_stops_with_len(opts.ptr, cStops, n)
 	}
 	return opts
 }
@@ -200,9 +188,7 @@ func (opts *FilterOptions) WithExclusiveStops(stops []string) *FilterOptions {
 // RemoveToken removes a specific token from the output
 func (opts *FilterOptions) RemoveToken(token string) *FilterOptions {
 	if opts.ptr != nil {
-		cToken := C.CString(token)
-		defer C.free(unsafe.Pointer(cToken))
-		C.melody_filter_options_remove_token(opts.ptr, cToken)
+		C.melody_filter_options_remove_token_with_len(opts.ptr, toMelodyStr(token))
 	}
 	return opts
 }
@@ -242,14 +228,11 @@ func (f *cFilter) writeDecoded(decodedToken string) (*AggregatedResult, error) {
 		return nil, nil
 	}
 
-	cToken := C.CString(decodedToken)
-	defer C.free(unsafe.Pointer(cToken))
-
-	res := C.melody_filter_write_decoded(f.ptr, cToken)
+	res := C.melody_filter_write_decoded_with_len(f.ptr, toMelodyStr(decodedToken))
 	if res == nil {
 		return nil, nil
 	}
-	defer C.melody_aggregated_result_free(res)
+	defer C.melody_aggregated_result_free_with_len(res)
 
 	if res.error != nil {
 		return nil, errors.New(C.GoString(res.error))
@@ -264,11 +247,11 @@ func (f *cFilter) flushPartials() (*AggregatedResult, error) {
 		return nil, nil
 	}
 
-	res := C.melody_filter_flush_partials(f.ptr)
+	res := C.melody_filter_flush_partials_with_len(f.ptr)
 	if res == nil {
 		return nil, nil
 	}
-	defer C.melody_aggregated_result_free(res)
+	defer C.melody_aggregated_result_free_with_len(res)
 
 	if res.error != nil {
 		return nil, errors.New(C.GoString(res.error))
@@ -278,7 +261,7 @@ func (f *cFilter) flushPartials() (*AggregatedResult, error) {
 }
 
 // Helper to convert C array of FilterToolParameter to Go slice
-func convertCFilterToolParameters(cParams *C.CFilterToolParameter, length C.size_t) []FilterToolParameter {
+func convertCFilterToolParameters(cParams *C.CFilterToolParameterWithLen, length C.size_t) []FilterToolParameter {
 	if cParams == nil || length == 0 {
 		return nil
 	}
@@ -286,26 +269,26 @@ func convertCFilterToolParameters(cParams *C.CFilterToolParameter, length C.size
 	params := make([]FilterToolParameter, len(arr))
 	for i, cp := range arr {
 		params[i] = FilterToolParameter{
-			Name:       C.GoString(cp.name),
-			ValueDelta: C.GoString(cp.value_delta),
+			Name:       fromMelodyStr(cp.name),
+			ValueDelta: fromMelodyStr(cp.value_delta),
 		}
 	}
 	return params
 }
 
 // convertCAggregatedResult converts a C aggregated result to Go AggregatedResult
-func convertCAggregatedResult(cResult *C.CAggregatedResult) *AggregatedResult {
+func convertCAggregatedResult(cResult *C.CAggregatedResultWithLen) *AggregatedResult {
 	if cResult == nil {
 		return nil
 	}
 	result := &AggregatedResult{}
 
-	if cResult.content != nil {
-		s := C.GoString(cResult.content)
+	if cResult.content.ptr != nil {
+		s := fromMelodyStr(cResult.content)
 		result.Content = &s
 	}
-	if cResult.reasoning != nil {
-		s := C.GoString(cResult.reasoning)
+	if cResult.reasoning.ptr != nil {
+		s := fromMelodyStr(cResult.reasoning)
 		result.Reasoning = &s
 	}
 
@@ -315,9 +298,9 @@ func convertCAggregatedResult(cResult *C.CAggregatedResult) *AggregatedResult {
 		for i, ctc := range cToolCalls {
 			result.ToolCalls[i] = AccumulatedToolCall{
 				Index:           uint(ctc.index),
-				ID:              C.GoString(ctc.id),
-				Name:            C.GoString(ctc.name),
-				Arguments:       C.GoString(ctc.arguments),
+				ID:              fromMelodyStr(ctc.id),
+				Name:            fromMelodyStr(ctc.name),
+				Arguments:       fromMelodyStr(ctc.arguments),
 				ProcessedParams: convertCFilterToolParameters(ctc.processed_params, ctc.processed_params_len),
 			}
 		}
@@ -337,7 +320,7 @@ func convertCAggregatedResult(cResult *C.CAggregatedResult) *AggregatedResult {
 		for i, csq := range cSQs {
 			result.SearchQueries[i] = SearchQueryDelta{
 				Index: uint(csq.index),
-				Text:  C.GoString(csq.text),
+				Text:  fromMelodyStr(csq.text),
 			}
 		}
 	}
@@ -346,11 +329,11 @@ func convertCAggregatedResult(cResult *C.CAggregatedResult) *AggregatedResult {
 }
 
 // convertCCitation converts a C citation to Go FilterCitation
-func convertCCitation(cCitation *C.CFilterCitation) FilterCitation {
+func convertCCitation(cCitation *C.CFilterCitationWithLen) FilterCitation {
 	citation := FilterCitation{
 		StartIndex: uint(cCitation.start_index),
 		EndIndex:   uint(cCitation.end_index),
-		Text:       C.GoString(cCitation.text),
+		Text:       fromMelodyStr(cCitation.text),
 		IsThinking: bool(cCitation.is_thinking),
 	}
 
@@ -701,6 +684,27 @@ func groundingToC(g Grounding) C.CGrounding                   { return C.CGround
 func safetyModeToC(s SafetyMode) C.CSafetyMode                { return C.CSafetyMode(s) }
 func reasoningTypeToC(rt ReasoningType) C.CReasoningType      { return C.CReasoningType(rt) }
 
+// optMelodyStr copies *s into C memory, or returns absent if s is nil.
+func optMelodyStr(a *cAllocator, s *string) C.MelodyStr {
+	if s == nil {
+		return C.MelodyStr{}
+	}
+	return a.MelodyStr(*s)
+}
+
+func buildCMelodyStrs(a *cAllocator, strs []string) (*C.MelodyStr, C.size_t) {
+	if len(strs) == 0 {
+		return nil, 0
+	}
+	n := len(strs)
+	base := (*C.MelodyStr)(a.Malloc(uintptr(n) * unsafe.Sizeof(C.MelodyStr{})))
+	arr := unsafe.Slice(base, n)
+	for i, str := range strs {
+		arr[i] = a.MelodyStr(str)
+	}
+	return base, C.size_t(n)
+}
+
 func jsonCString(a *cAllocator, v any) *C.char {
 	if v == nil {
 		return nil
@@ -727,55 +731,49 @@ func buildCDocuments(a *cAllocator, docs []orderedjson.Object) (**C.char, C.size
 	return base, C.size_t(n)
 }
 
-func buildCTools(a *cAllocator, tools []Tool) (*C.CTool, C.size_t) {
+func buildCTools(a *cAllocator, tools []Tool) (*C.CToolWithLen, C.size_t) {
 	if len(tools) == 0 {
 		return nil, 0
 	}
 	n := len(tools)
-	var sample C.CTool
+	var sample C.CToolWithLen
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CTool)(a.Malloc(size))
-	var arr []C.CTool = unsafe.Slice(base, n)
+	base := (*C.CToolWithLen)(a.Malloc(size))
+	var arr []C.CToolWithLen = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
-		arr[i].name = a.CString(tools[i].Name)
-		arr[i].description = a.CString(tools[i].Description)
+		arr[i].name = a.MelodyStr(tools[i].Name)
+		arr[i].description = a.MelodyStr(tools[i].Description)
 		arr[i].parameters_json = jsonCString(a, tools[i].Parameters)
 	}
 	return base, C.size_t(n)
 }
 
-func buildCContents(a *cAllocator, contents []Content) (*C.CContent, C.size_t) {
+func buildCContents(a *cAllocator, contents []Content) (*C.CContentWithLen, C.size_t) {
 	if len(contents) == 0 {
 		return nil, 0
 	}
 	n := len(contents)
-	var sample C.CContent
+	var sample C.CContentWithLen
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CContent)(a.Malloc(size))
-	var arr []C.CContent = unsafe.Slice(base, n)
+	base := (*C.CContentWithLen)(a.Malloc(size))
+	var arr []C.CContentWithLen = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		c := contents[i]
 		arr[i].content_type = contentTypeToC(c.Type)
 		// Explicitly nil pointer fields
-		arr[i].text = nil
-		arr[i].thinking = nil
+		arr[i].text = a.OptMelodyStr(c.Text)
+		arr[i].thinking = a.OptMelodyStr(c.Thinking)
 		arr[i].image = nil
 		arr[i].document_json = nil
 		arr[i].multipart = nil
 		arr[i].multipart_len = 0
 
-		if c.Text != "" {
-			arr[i].text = a.CString(c.Text)
-		}
-		if c.Thinking != "" {
-			arr[i].thinking = a.CString(c.Thinking)
-		}
 		// image (optional)
 		if c.Image != nil {
-			var imgSample C.CImage
+			var imgSample C.CImageWithLen
 			imgPtr := a.Malloc(unsafe.Sizeof(imgSample))
-			img := (*C.CImage)(imgPtr)
-			img.template_placeholder = a.CString(c.Image.TemplatePlaceholder)
+			img := (*C.CImageWithLen)(imgPtr)
+			img.template_placeholder = a.MelodyStr(c.Image.TemplatePlaceholder)
 			arr[i].image = img
 		}
 		// document_json (optional)
@@ -792,25 +790,20 @@ func buildCContents(a *cAllocator, contents []Content) (*C.CContent, C.size_t) {
 	return base, C.size_t(n)
 }
 
-func buildCToolCalls(a *cAllocator, calls []ToolCall) (*C.CToolCall, C.size_t) {
+func buildCToolCalls(a *cAllocator, calls []ToolCall) (*C.CToolCallWithLen, C.size_t) {
 	if len(calls) == 0 {
 		return nil, 0
 	}
 	n := len(calls)
-	var sample C.CToolCall
+	var sample C.CToolCallWithLen
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CToolCall)(a.Malloc(size))
-	var arr []C.CToolCall = unsafe.Slice(base, n)
+	base := (*C.CToolCallWithLen)(a.Malloc(size))
+	var arr []C.CToolCallWithLen = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		tc := calls[i]
-		// Explicitly nil pointer fields
-		arr[i].id = nil
-		arr[i].name = nil
-		arr[i].parameters = nil
-
-		arr[i].id = a.CString(tc.ID)
-		arr[i].name = a.CString(tc.Name)
-		arr[i].parameters = a.CString(tc.Parameters)
+		arr[i].id = a.MelodyStr(tc.ID)
+		arr[i].name = a.MelodyStr(tc.Name)
+		arr[i].parameters_json = a.MelodyStr(tc.Parameters)
 	}
 	return base, C.size_t(n)
 }
@@ -848,35 +841,35 @@ func buildCSources(a *cAllocator, sources []Source) (*C.CSource, C.size_t) {
 	return base, C.size_t(n)
 }
 
-func buildCCitations(a *cAllocator, citations []FilterCitation) (*C.CFilterCitation, C.size_t) {
+func buildCCitations(a *cAllocator, citations []FilterCitation) (*C.CFilterCitationWithLen, C.size_t) {
 	if len(citations) == 0 {
 		return nil, 0
 	}
 	n := len(citations)
-	var sample C.CFilterCitation
+	var sample C.CFilterCitationWithLen
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CFilterCitation)(a.Malloc(size))
-	var arr []C.CFilterCitation = unsafe.Slice(base, n)
+	base := (*C.CFilterCitationWithLen)(a.Malloc(size))
+	var arr []C.CFilterCitationWithLen = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		cit := citations[i]
 		arr[i].start_index = C.size_t(cit.StartIndex)
 		arr[i].end_index = C.size_t(cit.EndIndex)
-		arr[i].text = a.CString(cit.Text)
+		arr[i].text = a.MelodyStr(cit.Text)
 		arr[i].sources, arr[i].sources_len = buildCSources(a, cit.Sources)
 		arr[i].is_thinking = C.bool(cit.IsThinking)
 	}
 	return base, C.size_t(n)
 }
 
-func buildCMessages(a *cAllocator, msgs []Message) (*C.CMessage, C.size_t) {
+func buildCMessages(a *cAllocator, msgs []Message) (*C.CMessageWithLen, C.size_t) {
 	if len(msgs) == 0 {
 		return nil, 0
 	}
 	n := len(msgs)
-	var sample C.CMessage
+	var sample C.CMessageWithLen
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CMessage)(a.Malloc(size))
-	var arr []C.CMessage = unsafe.Slice(base, n)
+	base := (*C.CMessageWithLen)(a.Malloc(size))
+	var arr []C.CMessageWithLen = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		m := msgs[i]
 		arr[i].role = roleToC(m.Role)
@@ -884,7 +877,6 @@ func buildCMessages(a *cAllocator, msgs []Message) (*C.CMessage, C.size_t) {
 		// Explicitly nil pointer fields
 		arr[i].content = nil
 		arr[i].tool_calls = nil
-		arr[i].tool_call_id = nil
 
 		// contents
 		cContent, cContentLen := buildCContents(a, m.Content)
@@ -897,9 +889,7 @@ func buildCMessages(a *cAllocator, msgs []Message) (*C.CMessage, C.size_t) {
 		arr[i].tool_calls_len = cCallsLen
 
 		// optional tool_call_id
-		if m.ToolCallID != "" {
-			arr[i].tool_call_id = a.CString(m.ToolCallID)
-		}
+		arr[i].tool_call_id = a.OptMelodyStr(m.ToolCallID)
 
 		cCitations, cCitationsLen := buildCCitations(a, m.Citations)
 		arr[i].citations = cCitations
@@ -945,11 +935,11 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 	escapedTokens := jsonCString(&a, opts.EscapedSpecialTokens)
 
 	// Build options struct (lives on Go stack; nested buffers are C-allocated)
-	cOpts := C.CRenderCmd3Options{
+	cOpts := C.CRenderCmd3OptionsWithLen{
 		messages:                        cMsgs,
 		messages_len:                    cMsgsLen,
-		template:                        a.CString(opts.Template),
-		template_jinja:                  a.CString(opts.TemplateJinja),
+		template:                        a.MelodyStr(opts.Template),
+		template_jinja:                  a.MelodyStr(opts.TemplateJinja),
 		use_jinja:                       C.bool(opts.UseJinja),
 		documents_json:                  cDocs,
 		documents_len:                   cDocsLen,
@@ -967,28 +957,20 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 		escaped_special_tokens_json:     escapedTokens,
 	}
 
-	if opts.TemplateID != nil {
-		cOpts.template_id = a.CString(*opts.TemplateID)
-	}
-	if opts.DevInstruction != nil {
-		cOpts.dev_instruction = a.CString(*opts.DevInstruction)
-	}
-	if opts.ResponsePrefix != nil {
-		cOpts.response_prefix = a.CString(*opts.ResponsePrefix)
-	}
-	if opts.JSONSchema != nil {
-		cOpts.json_schema = a.CString(*opts.JSONSchema)
-	}
+	cOpts.template_id = optMelodyStr(&a, opts.TemplateID)
+	cOpts.dev_instruction = optMelodyStr(&a, opts.DevInstruction)
+	cOpts.response_prefix = optMelodyStr(&a, opts.ResponsePrefix)
+	cOpts.json_schema = optMelodyStr(&a, opts.JSONSchema)
 
 	// Call into Rust
-	res := C.melody_render_cmd3(&cOpts)
+	res := C.melody_render_cmd3_with_len(&cOpts)
 	if res == nil {
 		return "", errors.New("melody_render_cmd3 returned null result struct")
 	}
-	defer C.melody_render_result_free(res)
+	defer C.melody_render_result_free_with_len(res)
 
-	if res.result != nil {
-		return C.GoString(res.result), nil
+	if res.result.ptr != nil {
+		return fromMelodyStr(res.result), nil
 	}
 	if res.error != nil {
 		return "", errors.New(C.GoString(res.error))
@@ -999,7 +981,7 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 // buildCCmd4Options marshals RenderCmd4Options-shaped options into the C-side
 // CRenderCmd4Options struct (also used for CMD5 since it shares the layout).
 // Allocations are tracked in the provided allocator and freed by the caller.
-func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4Options {
+func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4OptionsWithLen {
 	cMsgs, cMsgsLen := buildCMessages(a, opts.Messages)
 	cDocs, cDocsLen := buildCDocuments(a, opts.Documents)
 	cTools, cToolsLen := buildCTools(a, opts.AvailableTools)
@@ -1021,11 +1003,11 @@ func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4Optio
 	additionalFields := jsonCString(a, opts.AdditionalTemplateFields)
 	escapedTokens := jsonCString(a, opts.EscapedSpecialTokens)
 
-	cOpts := C.CRenderCmd4Options{
+	cOpts := C.CRenderCmd4OptionsWithLen{
 		messages:                        cMsgs,
 		messages_len:                    cMsgsLen,
-		template:                        a.CString(opts.Template),
-		template_jinja:                  a.CString(opts.TemplateJinja),
+		template:                        a.MelodyStr(opts.Template),
+		template_jinja:                  a.MelodyStr(opts.TemplateJinja),
 		use_jinja:                       C.bool(opts.UseJinja),
 		documents_json:                  cDocs,
 		documents_len:                   cDocsLen,
@@ -1040,21 +1022,11 @@ func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4Optio
 		escaped_special_tokens_json:     escapedTokens,
 	}
 
-	if opts.TemplateID != nil {
-		cOpts.template_id = a.CString(*opts.TemplateID)
-	}
-	if opts.DevInstruction != nil {
-		cOpts.dev_instruction = a.CString(*opts.DevInstruction)
-	}
-	if opts.PlatformInstruction != nil {
-		cOpts.platform_instruction = a.CString(*opts.PlatformInstruction)
-	}
-	if opts.ResponsePrefix != nil {
-		cOpts.response_prefix = a.CString(*opts.ResponsePrefix)
-	}
-	if opts.JSONSchema != nil {
-		cOpts.json_schema = a.CString(*opts.JSONSchema)
-	}
+	cOpts.template_id = optMelodyStr(a, opts.TemplateID)
+	cOpts.dev_instruction = optMelodyStr(a, opts.DevInstruction)
+	cOpts.platform_instruction = optMelodyStr(a, opts.PlatformInstruction)
+	cOpts.response_prefix = optMelodyStr(a, opts.ResponsePrefix)
+	cOpts.json_schema = optMelodyStr(a, opts.JSONSchema)
 
 	return cOpts
 }
@@ -1066,14 +1038,14 @@ func RenderCMD4(opts RenderCmd4Options) (string, error) {
 
 	cOpts := buildCCmd4Options(&a, opts)
 
-	res := C.melody_render_cmd4(&cOpts)
+	res := C.melody_render_cmd4_with_len(&cOpts)
 	if res == nil {
 		return "", errors.New("melody_render_cmd4 returned null result struct")
 	}
-	defer C.melody_render_result_free(res)
+	defer C.melody_render_result_free_with_len(res)
 
-	if res.result != nil {
-		return C.GoString(res.result), nil
+	if res.result.ptr != nil {
+		return fromMelodyStr(res.result), nil
 	}
 	if res.error != nil {
 		return "", errors.New(C.GoString(res.error))
@@ -1091,14 +1063,14 @@ func RenderCMD5(opts RenderCmd5Options) (string, error) {
 
 	cOpts := buildCCmd4Options(&a, opts)
 
-	res := C.melody_render_cmd5(&cOpts)
+	res := C.melody_render_cmd5_with_len(&cOpts)
 	if res == nil {
 		return "", errors.New("melody_render_cmd5 returned null result struct")
 	}
-	defer C.melody_render_result_free(res)
+	defer C.melody_render_result_free_with_len(res)
 
-	if res.result != nil {
-		return C.GoString(res.result), nil
+	if res.result.ptr != nil {
+		return fromMelodyStr(res.result), nil
 	}
 	if res.error != nil {
 		return "", errors.New(C.GoString(res.error))

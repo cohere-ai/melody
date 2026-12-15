@@ -70,19 +70,16 @@ func ParseTruncatedVisionGeneration(text string) (*VisionGeneration, error) {
 }
 
 func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, error) {
-	cText := C.CString(text)
-	defer C.free(unsafe.Pointer(cText))
-
-	var res *C.CVisionGenerationResponse
+	var res *C.CVisionGenerationResponseWithLen
 	if truncated {
-		res = C.melody_parse_truncated_vision_generation(cText)
+		res = C.melody_parse_truncated_vision_generation_with_len(toMelodyStr(text))
 	} else {
-		res = C.melody_parse_vision_generation(cText)
+		res = C.melody_parse_vision_generation_with_len(toMelodyStr(text))
 	}
 	if res == nil {
 		return nil, errors.New("melody_parse_vision_generation returned null result struct")
 	}
-	defer C.melody_vision_generation_free(res)
+	defer C.melody_vision_generation_free_with_len(res)
 
 	if res.error != nil {
 		return nil, errors.New(C.GoString(res.error))
@@ -94,7 +91,7 @@ func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, erro
 	return convertCVisionGeneration(res.result)
 }
 
-func convertCVisionGeneration(cGen *C.CVisionGeneration) (*VisionGeneration, error) {
+func convertCVisionGeneration(cGen *C.CVisionGenerationWithLen) (*VisionGeneration, error) {
 	out := &VisionGeneration{}
 	if cGen.segments == nil || cGen.segments_len == 0 {
 		return out, nil
@@ -111,12 +108,12 @@ func convertCVisionGeneration(cGen *C.CVisionGeneration) (*VisionGeneration, err
 	return out, nil
 }
 
-func convertCVisionSegment(cs C.CVisionSegment) (VisionSegment, error) {
+func convertCVisionSegment(cs C.CVisionSegmentWithLen) (VisionSegment, error) {
 	switch cs.type_ {
 	case C.CVisionSegmentType_Text:
 		return VisionSegment{
 			Type: VisionSegmentTypeText,
-			Text: C.GoString(cs.text),
+			Text: fromMelodyStr(cs.text),
 		}, nil
 	case C.CVisionSegmentType_Element:
 		seg := VisionSegment{Type: VisionSegmentTypeElement}
@@ -129,9 +126,9 @@ func convertCVisionSegment(cs C.CVisionSegment) (VisionSegment, error) {
 	}
 }
 
-func convertCVisionElement(ce *C.CVisionElement) *VisionElement {
+func convertCVisionElement(ce *C.CVisionElementWithLen) *VisionElement {
 	el := &VisionElement{
-		Type: C.GoString(ce.element_type),
+		Type: fromMelodyStr(ce.element_type),
 	}
 	if ce.bbox != nil {
 		el.BBox = &VisionBBox{
@@ -141,16 +138,16 @@ func convertCVisionElement(ce *C.CVisionElement) *VisionElement {
 			BottomRightY: int(ce.bbox.bottom_right_y),
 		}
 	}
-	if ce.description != nil {
-		s := C.GoString(ce.description)
+	if ce.description.ptr != nil {
+		s := fromMelodyStr(ce.description)
 		el.Description = &s
 	}
-	if ce.title != nil {
-		s := C.GoString(ce.title)
+	if ce.title.ptr != nil {
+		s := fromMelodyStr(ce.title)
 		el.Title = &s
 	}
-	if ce.html != nil {
-		s := C.GoString(ce.html)
+	if ce.html.ptr != nil {
+		s := fromMelodyStr(ce.html)
 		el.HTML = &s
 	}
 	el.Truncated = bool(ce.truncated)
