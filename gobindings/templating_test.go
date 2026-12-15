@@ -100,9 +100,9 @@ func TestTemplating_RenderCMD3_DirCases_Jinja(t *testing.T) {
 	}
 }
 
-// cmd3V1JinjaExpected adjusts a liquid fixture for the cmd3-v1 jinja template, which,
-// unlike the liquid template, opens the response ahead of any response prefix when
-// there are no tools and reasoning is not enabled.
+// cmd3V1JinjaExpected adjusts a liquid fixture for the cmd3-v1 jinja template. To improve
+// behavior, the jinja template has been updated to open the response, ahead of any
+// response prefix, when there are no tools and reasoning is not enabled.
 func cmd3V1JinjaExpected(opts RenderCmd3Options, liquidOutput string) string {
 	reasoningEnabled := opts.ReasoningType != nil && *opts.ReasoningType == ReasoningTypeEnabled
 	if opts.TemplateJinja != "" || len(opts.AvailableTools) > 0 || reasoningEnabled {

@@ -703,9 +703,9 @@ mod tests {
             println!("Running cmd3 jinja liquid test case: {}", test_name);
             let mut opts = deserialize::<_, RenderCmd3Options>(&input_json).unwrap();
             opts.use_jinja = true;
-            // Unlike the liquid template, the cmd3-v1 jinja template opens the response,
-            // ahead of any response prefix, when there are no tools and reasoning is not
-            // enabled.
+            // To improve behavior, the cmd3-v1 jinja template has been updated to open the
+            // response, ahead of any response prefix, when there are no tools and reasoning
+            // is not enabled.
             if opts.template_jinja.is_empty()
                 && opts.available_tools.is_empty()
                 && opts.reasoning_type != Some(ReasoningType::Enabled)

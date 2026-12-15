@@ -217,9 +217,9 @@ def test_render_template(  # noqa: C901
         # around brackets
         # Ticket to fix in linear: https://linear.app/cohereai/issue/PTS-8620/fix-liquid-template-spacing
         expected = expected.replace('{ "', '{"').replace('" }', '"}')
-        # Unlike the liquid template, the cmd3-v1 jinja template opens the response,
-        # ahead of any response prefix, when there are no tools and reasoning is not
-        # enabled.
+        # To improve behavior, the cmd3-v1 jinja template has been updated to open the
+        # response, ahead of any response prefix, when there are no tools and reasoning
+        # is not enabled.
         if (
             "cmd3-v1" in template_name
             and not test_data.get("tools")
