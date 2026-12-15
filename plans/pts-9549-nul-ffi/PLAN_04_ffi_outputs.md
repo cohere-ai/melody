@@ -10,7 +10,7 @@ Following Q4, these changes go only into the new `WithLen` output structs, retur
 
 Each gets its own `_with_len` free function. The old structs and old free functions stay as they are.
 
-## Outputs that become `MelodyOwnedStr` in the WithLen structs
+## Outputs that become `MelodyStr` in the WithLen structs
 
 | C function | Struct.field | Rust line | Go line | Today, on NUL |
 |---|---|---|---|---|
@@ -22,7 +22,7 @@ Each gets its own `_with_len` free function. The old structs and old free functi
 | filter write/flush | `CSearchQueryDelta.text` | 807 | 340 | Caught panic |
 | vision parse (both) | `CVisionSegment.text`, `CVisionElement.element_type` / `.description` / `.title` / `.html` | 1906, 1928–1932 | `vision.go` 119–153 | Silently `""` (`c_string_or_empty`, line 1870) |
 
-Every new `*_with_len` free function must free these fields with `ffi_str::free_owned` (using the stored length), not `CString::from_raw`. Rendered prompts containing NUL are returned byte-for-byte (Q6).
+Every new `*_with_len` free function must free these fields with `MelodyStr::free` (using the stored length), not `CString::from_raw`. Rendered prompts containing NUL are returned byte-for-byte (Q6).
 
 ## Error strings
 
@@ -33,8 +33,8 @@ Every new `*_with_len` free function must free these fields with `ffi_str::free_
 
 ## Go readers
 
-- Replace `C.GoString(x)` with a helper `goStringOwned(C.struct_MelodyOwnedStr) string` that uses `C.GoStringN`.
-- Keep today's nil/empty semantics where Go distinguishes them. For example, `cResult.content != nil` currently decides whether `Content` is set; it becomes `ptr != NULL`. This works because Rust emits NULL only for absent fields (`owned_opt(None)`); an empty-but-present string has a non-null `ptr` with `len` 0 (Phase 1).
+- Replace `C.GoString(x)` with the Phase 1 helper `fromMelodyStr(C.struct_MelodyStr) string`, which uses `C.GoStringN`.
+- Keep today's nil/empty semantics where Go distinguishes them. For example, `cResult.content != nil` currently decides whether `Content` is set; it becomes `ptr != NULL`. This works because Rust emits NULL only for absent fields (`MelodyStr::from_opt_string(None)`); an empty-but-present string has a non-null `ptr` with `len` 0 (Phase 1).
 
 ## Done when
 

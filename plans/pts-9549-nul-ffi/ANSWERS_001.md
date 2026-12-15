@@ -121,3 +121,10 @@ Reasoning:
 **Answer: b.** The new functions are `encode_with_len`, `decode_with_len` and `free_buffer_with_len`, and the struct is `BufferWithLen`.
 
 Reasoning: no clash exists today (blobheart links no other tokenizer or cgo library), and keeping the prefix out keeps the PR focused and `tokenizers.h` consistent.
+
+## Q14. One string type for both directions, or separate input and output types?
+
+- a. Two types: `MelodyStr` (borrowed input) and `MelodyOwnedStr` (melody-allocated output).
+- b. A single `MelodyStr` used both ways, with ownership determined by where it appears: inputs in arguments and option structs, outputs in return values and result structs, each with its own free function.
+
+**Answer: b.** Simpler: half the types to keep in sync across two hand-written headers, and one Go conversion type. The risk of freeing an input is covered by the API structure and a header comment. Precedent: nginx `ngx_str_t`, upb `upb_StringView`.
