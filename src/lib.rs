@@ -132,6 +132,9 @@ pub mod templating;
 #[cfg(feature = "ffi")]
 pub mod ffi;
 
+#[cfg(any(feature = "ffi", feature = "tkzrs"))]
+pub mod ffi_str;
+
 #[cfg(feature = "python_ffi")]
 mod python_ffi;
 

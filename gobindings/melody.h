@@ -1,5 +1,25 @@
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+// ============================================================================
+// Length-delimited strings (mirror ffi_str.rs; keep in sync with the copy in
+// tokenizers/tokenizers.h)
+// ============================================================================
+
+// Pointer + byte length. May contain NUL; not NUL-terminated.
+// ptr == NULL means "absent"; non-NULL ptr with len == 0 means "empty".
+// Inputs (arguments, option structs): owned by the caller, only read by melody.
+// Outputs (result structs, return values): owned by melody, released via the
+// matching melody free function.
+typedef struct MelodyStr {
+    const uint8_t* ptr;
+    size_t len;
+} MelodyStr;
+
+// Releases a standalone string returned by melody. Only for strings returned
+// by melody; never for inputs.
+extern void melody_str_free(MelodyStr s);
 
 // ============================================================================
 // Templating enums and C-compatible types (mirror ffi.rs)
