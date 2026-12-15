@@ -128,3 +128,11 @@ Reasoning: no clash exists today (blobheart links no other tokenizer or cgo libr
 - b. A single `MelodyStr` used both ways, with ownership determined by where it appears: inputs in arguments and option structs, outputs in return values and result structs, each with its own free function.
 
 **Answer: b.** Simpler: half the types to keep in sync across two hand-written headers, and one Go conversion type. The risk of freeing an input is covered by the API structure and a header comment. Precedent: nginx `ngx_str_t`, upb `upb_StringView`.
+
+## Q15. Does `BufferWithLen` need an `error` field, and how should encode failures surface?
+
+- a. Keep the plan as is, without an error field: encode failures (invalid UTF-8, a caught panic) return an empty result, as today, and the process no longer aborts.
+- b. Option a, plus blobheart detects "non-empty input, no tokens" and returns a clear 400.
+- c. Add an `error` field plus a new error-returning Go method (e.g. `EncodeE`), and switch blobheart to it.
+
+**Answer: b.** The `error` field is dropped: Go's `Encode` has no error return, so the wrapper would discard it anyway. `BufferWithLen` differs from `Buffer` only in its token strings (`MelodyStr`) and its `len` (`size_t`). The blobheart check is a follow-up PR (`PLAN_05`, rollout step 6).
