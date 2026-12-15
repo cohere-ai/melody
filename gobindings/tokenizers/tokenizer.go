@@ -11,6 +11,7 @@ import "C"
 
 // NOTE: There should be NO space between the comments and the `import "C"` line.
 import (
+	"errors"
 	"io"
 	"unsafe"
 )
@@ -49,20 +50,26 @@ func FromBytes(data []byte, opts ...TokenizerOption) (*Tokenizer, error) {
 		opt(allOpts)
 	}
 	tokenizer := C.from_bytes((*C.uchar)(unsafe.Pointer(&data[0])), C.uint(len(data)), (*C.struct_TokenizerOptions)(unsafe.Pointer(allOpts)))
+	if tokenizer == nil {
+		return nil, errors.New("tokenizers: failed to load tokenizer from bytes")
+	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }
 
 func FromBytesWithTruncation(data []byte, maxLen uint32, dir TruncationDirection) (*Tokenizer, error) {
-	tokenizer := C.from_bytes_with_truncation((*C.uchar)(unsafe.Pointer(&data[0])), C.uint(len(data)), C.uint(maxLen), C.uchar(dir))
+	tokenizer := C.from_bytes_with_truncation((*C.uchar)(unsafe.Pointer(&data[0])), C.uint(len(data)), C.size_t(maxLen), C.uchar(dir))
+	if tokenizer == nil {
+		return nil, errors.New("tokenizers: failed to load tokenizer from bytes with truncation")
+	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }
 
 func FromFile(path string) (*Tokenizer, error) {
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
-	tokenizer, err := C.from_file(cPath)
-	if err != nil {
-		return nil, err
+	tokenizer := C.from_file(cPath)
+	if tokenizer == nil {
+		return nil, errors.New("tokenizers: failed to load tokenizer from file " + path)
 	}
 	return &Tokenizer{tokenizer: tokenizer}, nil
 }
@@ -117,28 +124,32 @@ func offsetVecToSlice(arrPtr *C.size_t, tokenLength int) []Offset {
 	return slice
 }
 
+func tokensToSlice(arrPtr *C.MelodyStr, len int) []string {
+	arr := unsafe.Slice(arrPtr, len)
+	tokens := make([]string, len)
+	for i, s := range arr {
+		tokens[i] = fromMelodyStr(s)
+	}
+	return tokens
+}
+
 func (t *Tokenizer) Encode(str string, addSpecialTokens bool) ([]uint32, []string) {
-	cStr := C.CString(str)
-	defer C.free(unsafe.Pointer(cStr))
 	options := encodeOpts{
 		AddSpecialTokens: C.bool(addSpecialTokens),
 		ReturnTokens:     C.bool(true),
 	}
-	res := C.encode(t.tokenizer, cStr, (*C.struct_EncodeOptions)(unsafe.Pointer(&options)))
+	res := C.encode_with_len(t.tokenizer, toMelodyStr(str), (*C.struct_EncodeOptions)(unsafe.Pointer(&options)))
+	defer C.free_buffer_with_len(res)
 	len := int(res.len)
 	if len == 0 {
 		return nil, nil
 	}
-	defer C.free_buffer(res)
 
 	ids := uintVecToSlice(res.ids, len)
 
 	var tokens []string
 	if res.tokens != nil {
-		tokens = make([]string, len)
-		for i, s := range (*[1 << 30]*C.char)(unsafe.Pointer(res.tokens))[:len:len] {
-			tokens[i] = C.GoString(s)
-		}
+		tokens = tokensToSlice(res.tokens, len)
 	}
 	return ids, tokens
 }
@@ -184,9 +195,6 @@ func WithReturnOffsets() EncodeOption {
 }
 
 func (t *Tokenizer) EncodeWithOptions(str string, addSpecialTokens bool, opts ...EncodeOption) Encoding {
-	cStr := C.CString(str)
-	defer C.free(unsafe.Pointer(cStr))
-
 	encOptions := encodeOpts{
 		AddSpecialTokens: C.bool(addSpecialTokens),
 	}
@@ -194,12 +202,12 @@ func (t *Tokenizer) EncodeWithOptions(str string, addSpecialTokens bool, opts ..
 		opt(&encOptions)
 	}
 
-	res := C.encode(t.tokenizer, cStr, (*C.struct_EncodeOptions)(unsafe.Pointer(&encOptions)))
+	res := C.encode_with_len(t.tokenizer, toMelodyStr(str), (*C.struct_EncodeOptions)(unsafe.Pointer(&encOptions)))
+	defer C.free_buffer_with_len(res)
 	len := int(res.len)
 	if len == 0 {
 		return Encoding{}
 	}
-	defer C.free_buffer(res)
 
 	encoding := Encoding{}
 	encoding.IDs = uintVecToSlice(res.ids, len)
@@ -209,11 +217,7 @@ func (t *Tokenizer) EncodeWithOptions(str string, addSpecialTokens bool, opts ..
 	}
 
 	if encOptions.ReturnTokens && res.tokens != nil {
-		tokens := make([]string, len)
-		for i, s := range (*[1 << 30]*C.char)(unsafe.Pointer(res.tokens))[:len:len] {
-			tokens[i] = C.GoString(s)
-		}
-		encoding.Tokens = tokens
+		encoding.Tokens = tokensToSlice(res.tokens, len)
 	}
 
 	if encOptions.ReturnSpecialTokensMask && res.special_tokens_mask != nil {
@@ -236,9 +240,9 @@ func (t *Tokenizer) Decode(tokenIDs []uint32, skipSpecialTokens bool) string {
 		return ""
 	}
 	len := C.uint(len(tokenIDs))
-	res := C.decode(t.tokenizer, (*C.uint)(unsafe.Pointer(&tokenIDs[0])), len, C.bool(skipSpecialTokens))
-	defer C.free_string(res)
-	return C.GoString(res)
+	res := C.decode_with_len(t.tokenizer, (*C.uint)(unsafe.Pointer(&tokenIDs[0])), len, C.bool(skipSpecialTokens))
+	defer C.melody_str_free(res)
+	return fromMelodyStr(res)
 }
 
 func (t *Tokenizer) VocabSize() uint32 {
