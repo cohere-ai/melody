@@ -50,7 +50,7 @@ use crate::templating::{
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, NulError};
 use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
@@ -62,6 +62,10 @@ use std::str::Utf8Error;
 // ============================================================================
 
 /// A string in a caller-owned argument or option struct.
+///
+/// The `char*` implementation reproduces the deprecated functions' existing
+/// behaviour exactly; only the [`MelodyStr`] implementation is null-safe and
+/// strict about errors throughout.
 pub trait InputStr: Copy {
     /// Returns the bytes, or `None` if the string is absent (null).
     ///
@@ -71,6 +75,28 @@ pub trait InputStr: Copy {
     /// [`MelodyStr`] must satisfy [`MelodyStr::as_bytes`]. Either must stay
     /// valid for `'a`.
     unsafe fn bytes<'a>(self) -> Option<&'a [u8]>;
+
+    /// Reads a field that callers always set, replacing invalid UTF-8 with
+    /// U+FFFD.
+    ///
+    /// # Safety
+    ///
+    /// A `char*` must be non-null and NUL-terminated; a [`MelodyStr`] must
+    /// satisfy [`MelodyStr::as_bytes`] (absent reads as `""`).
+    unsafe fn required_lossy(self) -> String;
+
+    /// Reads a template string.
+    ///
+    /// # Safety
+    ///
+    /// Same as [`InputStr::required_lossy`]. A `char*` that is not valid
+    /// UTF-8 panics.
+    ///
+    /// # Errors
+    ///
+    /// A [`MelodyStr`] that is not valid UTF-8 returns an error naming
+    /// `field`.
+    unsafe fn template<'a>(self, field: &str) -> Result<&'a str, String>;
 }
 
 impl InputStr for *const c_char {
@@ -81,11 +107,33 @@ impl InputStr for *const c_char {
             Some(unsafe { CStr::from_ptr(self) }.to_bytes())
         }
     }
+
+    unsafe fn required_lossy(self) -> String {
+        unsafe { CStr::from_ptr(self) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    unsafe fn template<'a>(self, _field: &str) -> Result<&'a str, String> {
+        Ok(unsafe { CStr::from_ptr(self) }.to_str().unwrap())
+    }
 }
 
 impl InputStr for MelodyStr {
     unsafe fn bytes<'a>(self) -> Option<&'a [u8]> {
         unsafe { self.as_bytes() }
+    }
+
+    unsafe fn required_lossy(self) -> String {
+        unsafe { lossy(self) }.unwrap_or_default()
+    }
+
+    unsafe fn template<'a>(self, field: &str) -> Result<&'a str, String> {
+        match unsafe { self.to_str_strict() } {
+            None => Ok(""),
+            Some(Ok(t)) => Ok(t),
+            Some(Err(_)) => Err(format!("{field} is not valid UTF-8")),
+        }
     }
 }
 
@@ -94,9 +142,13 @@ pub trait OutputStr: Copy {
     /// The absent (null) value.
     const ABSENT: Self;
 
-    /// Allocates `s`, or returns `None` if this representation cannot hold it
-    /// (a `char*` cannot hold NUL).
-    fn try_new(s: String) -> Option<Self>;
+    /// Allocates `s`. Fails if this representation cannot hold it (a `char*`
+    /// cannot hold NUL).
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`NulError`] for a `char*` containing NUL.
+    fn try_new(s: String) -> Result<Self, NulError>;
 
     /// Releases a string created by [`OutputStr::try_new`]. Does nothing if
     /// the string is absent.
@@ -106,13 +158,18 @@ pub trait OutputStr: Copy {
     /// `self` must be absent or come from [`OutputStr::try_new`], and must not
     /// be used afterwards.
     unsafe fn free(self);
+
+    /// Allocates the `char*` error message that accompanies this result type.
+    /// A deprecated `char*` result replaces a message containing NUL with
+    /// `fallback`; a [`MelodyStr`] result escapes the NULs instead.
+    fn error_message(msg: &str, fallback: &str) -> *mut c_char;
 }
 
 impl OutputStr for *mut c_char {
     const ABSENT: Self = ptr::null_mut();
 
-    fn try_new(s: String) -> Option<Self> {
-        CString::new(s).ok().map(CString::into_raw)
+    fn try_new(s: String) -> Result<Self, NulError> {
+        CString::new(s).map(CString::into_raw)
     }
 
     unsafe fn free(self) {
@@ -120,17 +177,29 @@ impl OutputStr for *mut c_char {
             drop(unsafe { CString::from_raw(self) });
         }
     }
+
+    fn error_message(msg: &str, fallback: &str) -> *mut c_char {
+        CString::new(msg)
+            .unwrap_or_else(|_| CString::new(fallback).unwrap())
+            .into_raw()
+    }
 }
 
 impl OutputStr for MelodyStr {
     const ABSENT: Self = MelodyStr::ABSENT;
 
-    fn try_new(s: String) -> Option<Self> {
-        Some(MelodyStr::from_string(s))
+    fn try_new(s: String) -> Result<Self, NulError> {
+        Ok(MelodyStr::from_string(s))
     }
 
     unsafe fn free(self) {
         unsafe { MelodyStr::free(self) };
+    }
+
+    fn error_message(msg: &str, _fallback: &str) -> *mut c_char {
+        CString::new(msg.replace('\0', "\\0"))
+            .expect("NUL bytes were escaped")
+            .into_raw()
     }
 }
 
@@ -144,21 +213,14 @@ unsafe fn strict<'a, S: InputStr>(s: S) -> Option<Result<&'a str, Utf8Error>> {
     unsafe { s.bytes() }.map(std::str::from_utf8)
 }
 
-/// Allocates an output string. Panics if a `char*` output would contain NUL;
-/// the panic is caught at the FFI boundary and returned as an error.
+/// Allocates an output string. A `char*` output containing NUL panics; the
+/// panic is caught at the FFI boundary and returned as an error.
 fn out_str<S: OutputStr>(s: String) -> S {
-    S::try_new(s).expect("output string contained a NUL byte")
+    S::try_new(s).unwrap()
 }
 
 fn out_opt_str<S: OutputStr>(s: Option<String>) -> S {
     s.map_or(S::ABSENT, out_str)
-}
-
-/// Allocates an error message, escaping NUL so the message is never lost.
-fn error_c_string(msg: &str) -> *mut c_char {
-    CString::new(msg.replace('\0', "\\0"))
-        .expect("NUL bytes were escaped")
-        .into_raw()
 }
 
 /// Returns an array of `len` elements as a slice; null or empty gives `&[]`.
@@ -200,6 +262,9 @@ unsafe fn take_raw_array<T>(array: *mut T, len: usize) -> Vec<T> {
 
 /// A result-or-error response struct.
 trait ErrorResponse {
+    /// The string type of the result.
+    type Str: OutputStr;
+
     fn from_error(error: *mut c_char) -> Self;
 }
 
@@ -215,7 +280,9 @@ fn catch_panic<T: ErrorResponse>(f: impl FnOnce() -> *mut T + panic::UnwindSafe)
             } else {
                 "Rust panic: unknown error".to_string()
             };
-            Box::into_raw(Box::new(T::from_error(error_c_string(&msg))))
+            let error =
+                T::Str::error_message(&msg, "Rust panic: error message contained null bytes");
+            Box::into_raw(Box::new(T::from_error(error)))
         }
     }
 }
@@ -346,7 +413,9 @@ pub type CAggregatedResultResponse = CAggregatedResultResponseT<*mut c_char>;
 /// [`CAggregatedResultResponseT`] with [`MelodyStr`] strings.
 pub type CAggregatedResultResponseWithLen = CAggregatedResultResponseT<MelodyStr>;
 
-impl<S> ErrorResponse for CAggregatedResultResponseT<S> {
+impl<S: OutputStr> ErrorResponse for CAggregatedResultResponseT<S> {
+    type Str = S;
+
     fn from_error(error: *mut c_char) -> Self {
         Self {
             result: ptr::null_mut(),
@@ -445,7 +514,9 @@ pub type CVisionGenerationResponse = CVisionGenerationResponseT<*mut c_char>;
 /// [`CVisionGenerationResponseT`] with [`MelodyStr`] strings.
 pub type CVisionGenerationResponseWithLen = CVisionGenerationResponseT<MelodyStr>;
 
-impl<S> ErrorResponse for CVisionGenerationResponseT<S> {
+impl<S: OutputStr> ErrorResponse for CVisionGenerationResponseT<S> {
+    type Str = S;
+
     fn from_error(error: *mut c_char) -> Self {
         Self {
             result: ptr::null_mut(),
@@ -469,6 +540,8 @@ pub type CRenderResult = CRenderResultT<*mut c_char>;
 pub type CRenderResultWithLen = CRenderResultT<MelodyStr>;
 
 impl<S: OutputStr> ErrorResponse for CRenderResultT<S> {
+    type Str = S;
+
     fn from_error(error: *mut c_char) -> Self {
         Self {
             result: S::ABSENT,
@@ -757,7 +830,7 @@ unsafe fn update_options(
 unsafe fn read_stops<S: InputStr>(stops: *const S, stops_len: usize) -> Vec<String> {
     unsafe { c_slice(stops, stops_len) }
         .iter()
-        .map(|&s| unsafe { lossy(s) }.unwrap_or_default())
+        .map(|&s| unsafe { s.required_lossy() })
         .collect()
 }
 
@@ -775,7 +848,7 @@ pub unsafe extern "C" fn melody_filter_options_with_inclusive_stops(
     stops: *const *const c_char,
     stops_len: usize,
 ) {
-    if !stops.is_null() {
+    if !options.is_null() && !stops.is_null() {
         let stops = unsafe { read_stops(stops, stops_len) };
         unsafe { update_options(options, |o| o.with_inclusive_stops(stops)) };
     }
@@ -792,7 +865,7 @@ pub unsafe extern "C" fn melody_filter_options_with_inclusive_stops_with_len(
     stops: *const MelodyStr,
     stops_len: usize,
 ) {
-    if !stops.is_null() {
+    if !options.is_null() && !stops.is_null() {
         let stops = unsafe { read_stops(stops, stops_len) };
         unsafe { update_options(options, |o| o.with_inclusive_stops(stops)) };
     }
@@ -812,7 +885,7 @@ pub unsafe extern "C" fn melody_filter_options_with_exclusive_stops(
     stops: *const *const c_char,
     stops_len: usize,
 ) {
-    if !stops.is_null() {
+    if !options.is_null() && !stops.is_null() {
         let stops = unsafe { read_stops(stops, stops_len) };
         unsafe { update_options(options, |o| o.with_exclusive_stops(stops)) };
     }
@@ -829,7 +902,7 @@ pub unsafe extern "C" fn melody_filter_options_with_exclusive_stops_with_len(
     stops: *const MelodyStr,
     stops_len: usize,
 ) {
-    if !stops.is_null() {
+    if !options.is_null() && !stops.is_null() {
         let stops = unsafe { read_stops(stops, stops_len) };
         unsafe { update_options(options, |o| o.with_exclusive_stops(stops)) };
     }
@@ -848,6 +921,9 @@ pub unsafe extern "C" fn melody_filter_options_remove_token(
     options: *mut CFilterOptions,
     token: *const c_char,
 ) {
+    if options.is_null() {
+        return;
+    }
     if let Some(token) = unsafe { lossy(token) } {
         unsafe { update_options(options, |o| o.remove_token(&token)) };
     }
@@ -864,6 +940,9 @@ pub unsafe extern "C" fn melody_filter_options_remove_token_with_len(
     options: *mut CFilterOptions,
     token: MelodyStr,
 ) {
+    if options.is_null() {
+        return;
+    }
     if let Some(token) = unsafe { lossy(token) } {
         unsafe { update_options(options, |o| o.remove_token(&token)) };
     }
@@ -1580,26 +1659,17 @@ unsafe fn parse_escaped_special_tokens(ptr: *const c_char) -> BTreeMap<String, S
         .collect()
 }
 
-/// Reads a template string; absent means "not set".
-unsafe fn template_str<'a, S: InputStr>(s: S, field: &str) -> Result<&'a str, String> {
-    match unsafe { strict(s) } {
-        None => Ok(""),
-        Some(Ok(t)) => Ok(t),
-        Some(Err(_)) => Err(format!("{field} is not valid UTF-8")),
-    }
-}
-
 unsafe fn convert_ctool<S: InputStr>(tool: &CToolT<S>) -> Tool {
     Tool {
-        name: unsafe { lossy(tool.name) }.unwrap_or_default(),
-        description: unsafe { lossy(tool.description) }.unwrap_or_default(),
+        name: unsafe { tool.name.required_lossy() },
+        description: unsafe { tool.description.required_lossy() },
         parameters: unsafe { parse_json_object(tool.parameters_json) },
     }
 }
 
 unsafe fn convert_cimage<S: InputStr>(image: &CImageT<S>) -> Image {
     Image {
-        template_placeholder: unsafe { lossy(image.template_placeholder) }.unwrap_or_default(),
+        template_placeholder: unsafe { image.template_placeholder.required_lossy() },
     }
 }
 
@@ -1631,9 +1701,9 @@ unsafe fn convert_ccontent<S: InputStr>(content: &CContentT<S>) -> Content {
 
 unsafe fn convert_ctool_call<S: InputStr>(tc: &CToolCallT<S>) -> ToolCall {
     ToolCall {
-        id: unsafe { lossy(tc.id) }.unwrap_or_default(),
-        name: unsafe { lossy(tc.name) }.unwrap_or_default(),
-        parameters: unsafe { lossy(tc.parameters_json) }.unwrap_or_default(),
+        id: unsafe { tc.id.required_lossy() },
+        name: unsafe { tc.name.required_lossy() },
+        parameters: unsafe { tc.parameters_json.required_lossy() },
     }
 }
 
@@ -1736,8 +1806,8 @@ unsafe fn convert_cmd3_options<'a, S: InputStr>(
         rs_opts.reasoning_type = Some(map_reasoning_type(opts.reasoning_type));
     }
 
-    let template = unsafe { template_str(opts.template, "template") }?;
-    let template_jinja = unsafe { template_str(opts.template_jinja, "template_jinja") }?;
+    let template = unsafe { opts.template.template("template") }?;
+    let template_jinja = unsafe { opts.template_jinja.template("template_jinja") }?;
     if !template_jinja.is_empty() && opts.use_jinja {
         return Ok(RenderCmd3Options {
             template_jinja,
@@ -1781,8 +1851,8 @@ unsafe fn convert_cmd4_options<'a, S: InputStr>(
     if opts.has_reasoning_type {
         rs_opts.reasoning_type = Some(map_reasoning_type(opts.reasoning_type));
     }
-    let template = unsafe { template_str(opts.template, "template") }?;
-    let template_jinja = unsafe { template_str(opts.template_jinja, "template_jinja") }?;
+    let template = unsafe { opts.template.template("template") }?;
+    let template_jinja = unsafe { opts.template_jinja.template("template_jinja") }?;
     if !template_jinja.is_empty() {
         rs_opts.template_jinja = template_jinja;
     }
@@ -1802,10 +1872,12 @@ fn render_result<S: OutputStr>(rendered: Result<String, String>) -> *mut CRender
     let response = match rendered {
         Ok(s) => CRenderResultT {
             result: S::try_new(s)
-                .unwrap_or_else(|| out_str("result contained null bytes".to_owned())),
+                .unwrap_or_else(|_| out_str("result contained null bytes".to_owned())),
             error: ptr::null_mut(),
         },
-        Err(e) => CRenderResultT::from_error(error_c_string(&e)),
+        Err(e) => {
+            CRenderResultT::from_error(S::error_message(&e, "error message contained null bytes"))
+        }
     };
     Box::into_raw(Box::new(response))
 }
@@ -2029,16 +2101,16 @@ unsafe fn parse_vision_from_c<I: InputStr, O: OutputStr>(
     }))
 }
 
-fn vision_generation_error<S>(msg: &str) -> *mut CVisionGenerationResponseT<S> {
+fn vision_generation_error<S: OutputStr>(msg: &str) -> *mut CVisionGenerationResponseT<S> {
     Box::into_raw(Box::new(CVisionGenerationResponseT::from_error(
-        error_c_string(msg),
+        S::error_message(msg, "error message contained null bytes"),
     )))
 }
 
 /// Allocates a vision output string. A legacy `char*` that would contain NUL
 /// becomes empty, as it always has.
 fn vision_str<S: OutputStr>(s: String) -> S {
-    S::try_new(s).unwrap_or_else(|| out_str(String::new()))
+    S::try_new(s).unwrap_or_else(|_| out_str(String::new()))
 }
 
 fn vision_opt_str<S: OutputStr>(s: Option<String>) -> S {
@@ -2373,11 +2445,21 @@ mod tests {
     }
 
     #[test]
-    fn test_panic_message_with_nul_is_escaped() {
-        let result_ptr = catch_panic::<CRenderResult>(|| panic!("bad\0input"));
+    fn test_panic_message_with_nul_is_escaped_with_len() {
+        let result_ptr = catch_panic::<CRenderResultWithLen>(|| panic!("bad\0input"));
         unsafe {
             let error_str = CStr::from_ptr((*result_ptr).error).to_str().unwrap();
             assert_eq!(error_str, "Rust panic: bad\\0input");
+            melody_render_result_free_with_len(result_ptr);
+        }
+    }
+
+    #[test]
+    fn test_panic_message_with_nul_keeps_legacy_fallback() {
+        let result_ptr = catch_panic::<CRenderResult>(|| panic!("bad\0input"));
+        unsafe {
+            let error_str = CStr::from_ptr((*result_ptr).error).to_str().unwrap();
+            assert_eq!(error_str, "Rust panic: error message contained null bytes");
             melody_render_result_free(result_ptr);
         }
     }

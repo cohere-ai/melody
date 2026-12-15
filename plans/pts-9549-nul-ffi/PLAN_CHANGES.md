@@ -16,12 +16,22 @@ Side effect: on the Rust side, the deprecated `CMessage.citations` is typed `CFi
 
 Because inputs and outputs share these structs, Phases 3 and 4 landed in one commit instead of two.
 
-## Small behaviour changes in the shared paths (old and new functions)
+## Deprecated functions keep their exact behaviour
 
-- Null string fields that used to be dereferenced unchecked (`CTool.name`/`description`, `CToolCall.*`, `CImage.template_placeholder`, stop entries) now read as `""`.
-- A null `template` / `template_jinja` reads as "not set". Invalid UTF-8 in either returns an error result instead of panicking.
-- The panic message for a NUL in a legacy filter output no longer includes the content (`NulError` used to dump it).
-- Panic and error messages escape NUL as `\0` instead of being replaced by a fixed message.
+The `char*` implementations of `InputStr` / `OutputStr` reproduce the old code paths, quirks included:
+
+- Required string fields are read without a null check.
+- Templates are read with `to_str().unwrap()`.
+- A NUL in a filter output panics with the original `NulError` message.
+- Error messages containing NUL are replaced by the original fixed fallback text.
+
+Only the `_with_len` path differs:
+
+- Absent required fields read as `""`.
+- Invalid UTF-8 templates return an error naming the field.
+- NULs in error messages are escaped as `\0`.
+
+The plan's suggestion to stop including user content in panic messages therefore applies only to the new path. The new path never builds a `char*` from content, so it can't produce such a panic.
 
 ## Tokenizer (Phase 2)
 
