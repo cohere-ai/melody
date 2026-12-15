@@ -2301,21 +2301,11 @@ mod tests {
         (opts, c_template, c_template_jinja, c_template_id)
     }
 
-    fn input(s: &str) -> MelodyStr {
-        MelodyStr {
-            ptr: s.as_ptr(),
-            len: s.len(),
-        }
-    }
-
-    fn cmd4_with_len_options(
-        messages: &[CMessageWithLen],
-        template_id: &str,
-    ) -> CRenderCmd4OptionsWithLen {
+    fn empty_cmd4_with_len_options() -> CRenderCmd4OptionsWithLen {
         CRenderCmd4OptionsWithLen {
-            messages: messages.as_ptr(),
-            messages_len: messages.len(),
-            template_id: input(template_id),
+            messages: ptr::null(),
+            messages_len: 0,
+            template_id: MelodyStr::ABSENT,
             template: MelodyStr::ABSENT,
             template_jinja: MelodyStr::ABSENT,
             use_jinja: false,
@@ -2334,31 +2324,6 @@ mod tests {
             json_mode: false,
             additional_template_fields_json: ptr::null(),
             escaped_special_tokens_json: ptr::null(),
-        }
-    }
-
-    fn text_content(text: &str) -> CContentWithLen {
-        CContentWithLen {
-            content_type: CContentType::Text,
-            text: input(text),
-            thinking: MelodyStr::ABSENT,
-            image: ptr::null(),
-            document_json: ptr::null(),
-            multipart: ptr::null(),
-            multipart_len: 0,
-        }
-    }
-
-    fn user_message(content: &[CContentWithLen]) -> CMessageWithLen {
-        CMessageWithLen {
-            role: CRole::User,
-            content: content.as_ptr(),
-            content_len: content.len(),
-            tool_calls: ptr::null(),
-            tool_calls_len: 0,
-            tool_call_id: MelodyStr::ABSENT,
-            citations: ptr::null(),
-            citations_len: 0,
         }
     }
 
@@ -2465,24 +2430,9 @@ mod tests {
     }
 
     #[test]
-    fn test_render_cmd4_with_len_preserves_nul_in_message() {
-        let content = [text_content("before\0after")];
-        let messages = [user_message(&content)];
-        let opts = cmd4_with_len_options(&messages, "cmd4");
-        unsafe {
-            let res = melody_render_cmd4_with_len(&opts);
-            assert!((*res).error.is_null());
-            let rendered = (*res).result.to_str_strict().unwrap().unwrap();
-            assert!(rendered.contains("before\0after"), "{rendered:?}");
-            melody_render_result_free_with_len(res);
-        }
-    }
-
-    #[test]
     fn test_render_with_len_invalid_template_utf8_is_an_error() {
         let bytes = [0xff_u8];
-        let mut opts = cmd4_with_len_options(&[], "");
-        opts.template_id = MelodyStr::ABSENT;
+        let mut opts = empty_cmd4_with_len_options();
         opts.template_jinja = MelodyStr {
             ptr: bytes.as_ptr(),
             len: bytes.len(),
@@ -2497,52 +2447,11 @@ mod tests {
     }
 
     #[test]
-    fn test_filter_with_len_preserves_nul_in_content() {
-        unsafe {
-            let filter = melody_filter_new(ptr::null());
-            let mut content = Vec::new();
-            for token in ["hello\0", "\0world"] {
-                let res = melody_filter_write_decoded_with_len(filter, input(token));
-                assert!((*res).error.is_null());
-                if let Some(bytes) = (*(*res).result).content.as_bytes() {
-                    content.extend_from_slice(bytes);
-                }
-                melody_aggregated_result_free_with_len(res);
-            }
-            let res = melody_filter_flush_partials_with_len(filter);
-            if let Some(bytes) = (*(*res).result).content.as_bytes() {
-                content.extend_from_slice(bytes);
-            }
-            melody_aggregated_result_free_with_len(res);
-            melody_filter_free(filter);
-            assert_eq!(content, b"hello\0\0world");
-        }
-    }
-
-    #[test]
     fn test_filter_write_decoded_with_len_absent_token_returns_null() {
         unsafe {
             let filter = melody_filter_new(ptr::null());
             assert!(melody_filter_write_decoded_with_len(filter, MelodyStr::ABSENT).is_null());
             melody_filter_free(filter);
-        }
-    }
-
-    #[test]
-    fn test_vision_with_len_preserves_nul_in_text() {
-        unsafe {
-            let res = melody_parse_vision_generation_with_len(input("a\0b"));
-            assert!((*res).error.is_null());
-            let generation = &*(*res).result;
-            let segments = c_slice(generation.segments, generation.segments_len);
-            let text: Vec<u8> = segments
-                .iter()
-                .filter_map(|s| s.text.as_bytes())
-                .flatten()
-                .copied()
-                .collect();
-            assert_eq!(text, b"a\0b");
-            melody_vision_generation_free_with_len(res);
         }
     }
 

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/cohere-ai/melody/gobindings/orderedjson"
 )
 
 type templateTest struct {
@@ -131,4 +133,27 @@ func TestTemplating_RenderCMD5_DirCases(t *testing.T) {
 			require.Equal(t, tc.output, got)
 		})
 	}
+}
+
+func TestTemplating_RenderCMD4_NULBytes(t *testing.T) {
+	t.Parallel()
+	var doc orderedjson.Object
+	require.NoError(t, doc.UnmarshalJSON([]byte(`{"text":"doc\u0000text"}`)))
+	templateID, devInstruction := "cmd4", "pre\x00amble"
+
+	got, err := RenderCMD4(RenderCmd4Options{
+		TemplateID:     &templateID,
+		DevInstruction: &devInstruction,
+		Documents:      []orderedjson.Object{doc},
+		Messages: []Message{
+			{Role: RoleUser, Content: []Content{{Type: ContentText, Text: "before\x00after"}}},
+			{Role: RoleChatbot, ToolCalls: []ToolCall{{ID: "0", Name: "search", Parameters: `{"q":"x\u0000y"}`}}},
+		},
+	})
+	require.NoError(t, err)
+	require.Contains(t, got, "<|START_TEXT|>pre\x00amble<|END_TEXT|>")
+	require.Contains(t, got, "<|START_TEXT|>before\x00after<|END_TEXT|>")
+	// Documents and tool call parameters are rendered as JSON, which escapes NUL.
+	require.Contains(t, got, `{"text": "doc\u0000text"}`)
+	require.Contains(t, got, `"parameters": {"q": "x\u0000y"}`)
 }

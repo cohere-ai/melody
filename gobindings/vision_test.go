@@ -115,3 +115,13 @@ func TestParseVisionGenerationProseOnly(t *testing.T) {
 		t.Fatalf("%+v", gen)
 	}
 }
+
+func TestParseVisionGenerationPreservesNUL(t *testing.T) {
+	gen, err := ParseVisionGeneration("a\x00b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gen.Segments) != 1 || gen.Segments[0].Text != "a\x00b" {
+		t.Fatalf("%+v", gen)
+	}
+}

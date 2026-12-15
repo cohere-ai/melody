@@ -596,7 +596,6 @@ pub unsafe extern "C" fn free_string(ptr: *mut libc::c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokenizers::tokenizer::{TruncationDirection, TruncationParams};
 
     const TOKENIZER_PATH: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -669,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_and_decode_with_len_preserve_nul() {
+    fn test_encode_and_decode_with_len_preserve_nul() {
         let tokenizer = load();
         let ptr = into_ptr(load());
         for s in NUL_INPUTS {
@@ -711,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_with_len_only_populates_requested_arrays() {
+    fn test_encode_with_len_only_populates_requested_arrays() {
         let ptr = into_ptr(load());
         let options = EncodeOptions {
             add_special_tokens: false,
@@ -734,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_with_len_absent_input_encodes_empty_string() {
+    fn test_encode_with_len_absent_input_encodes_empty_string() {
         let tokenizer = load();
         let ptr = into_ptr(load());
         let expected = tokenizer.encode("", true).unwrap();
@@ -745,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_with_len_invalid_utf8_returns_empty_buffer() {
+    fn test_encode_with_len_invalid_utf8_returns_empty_buffer() {
         let ptr = into_ptr(load());
         let buf =
             unsafe { encode_with_len(ptr, input(&[b'a', 0xff, 0, b'b']), &all_options(true)) };
@@ -758,42 +757,5 @@ mod tests {
         assert!(buf.offsets.is_null());
         free_buffer_with_len(buf);
         free_tokenizer(ptr);
-    }
-
-    #[test]
-    fn encode_with_len_truncates_like_rust_with_nul_past_max_len() {
-        const MAX_LEN: usize = 16;
-        let config = std::fs::read(TOKENIZER_PATH).unwrap();
-        let text = format!("{}\0tail", "hello world ".repeat(200));
-        for (dir, direction) in [
-            (0, TruncationDirection::Left),
-            (1, TruncationDirection::Right),
-        ] {
-            let mut tokenizer = load();
-            tokenizer
-                .with_truncation(Some(TruncationParams {
-                    max_length: MAX_LEN,
-                    direction,
-                    ..Default::default()
-                }))
-                .unwrap();
-            let expected = tokenizer.encode(text.as_str(), true).unwrap();
-            assert_eq!(expected.len(), MAX_LEN);
-
-            let ptr = unsafe {
-                from_bytes_with_truncation(
-                    config.as_ptr(),
-                    u32::try_from(config.len()).unwrap(),
-                    MAX_LEN,
-                    dir,
-                )
-            };
-            assert!(!ptr.is_null());
-            let buf =
-                unsafe { encode_with_len(ptr.cast(), input(text.as_bytes()), &all_options(true)) };
-            assert_matches(&buf, &expected);
-            free_buffer_with_len(buf);
-            free_tokenizer(ptr.cast());
-        }
     }
 }

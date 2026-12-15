@@ -132,10 +132,10 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_nul_bytes() {
-        for s in ["\0abc", "ab\0c", "abc\0", "\0", "\0\0"] {
+    fn test_round_trips_nul_and_empty() {
+        for s in ["", "\0abc", "ab\0c", "abc\0", "\0", "\0\0"] {
             let out = MelodyStr::from_string(s.to_string());
-            assert_eq!(out.len, s.len());
+            assert!(!out.ptr.is_null(), "{s:?} must be present");
             assert_eq!(unsafe { out.as_bytes() }, Some(s.as_bytes()));
             assert_eq!(unsafe { out.to_str_strict() }, Some(Ok(s)));
             unsafe { out.free() };
@@ -143,35 +143,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_is_present_and_frees_cleanly() {
-        let out = MelodyStr::from_string(String::new());
-        assert!(!out.ptr.is_null());
-        assert_eq!(out.len, 0);
-        assert_eq!(unsafe { out.as_bytes() }, Some(&[][..]));
-        unsafe { out.free() };
-    }
-
-    #[test]
-    fn absent_is_null_and_free_is_noop() {
-        let out = MelodyStr::from_opt_string(None);
-        assert!(out.ptr.is_null());
-        assert_eq!(unsafe { out.as_bytes() }, None);
-        unsafe { out.free() };
-        unsafe { melody_str_free(MelodyStr::ABSENT) };
-    }
-
-    #[test]
-    fn empty_input_with_null_ptr_is_absent_but_dangling_ptr_is_empty() {
+    fn test_absent_is_null_and_free_is_noop() {
+        assert!(MelodyStr::from_opt_string(None).ptr.is_null());
+        assert_eq!(unsafe { MelodyStr::ABSENT.as_bytes() }, None);
         let dangling = MelodyStr {
             ptr: ptr::NonNull::<u8>::dangling().as_ptr(),
             len: 0,
         };
         assert_eq!(unsafe { dangling.as_bytes() }, Some(&[][..]));
-        assert_eq!(unsafe { MelodyStr::ABSENT.as_bytes() }, None);
+        unsafe { melody_str_free(MelodyStr::ABSENT) };
     }
 
     #[test]
-    fn invalid_utf8_lossy_and_strict() {
+    fn test_invalid_utf8_lossy_and_strict() {
         let bytes = [b'a', 0xff, b'\0', b'b'];
         let s = input(&bytes);
         assert_eq!(unsafe { s.to_str_lossy() }.as_deref(), Some("a\u{fffd}\0b"));

@@ -244,3 +244,27 @@ func TestFilter_Command4StartInAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestFilter_NULBytes(t *testing.T) {
+	t.Parallel()
+
+	f := melody.NewFilter(melody.WithExclusiveStops([]string{"\x00STOP"}))
+	require.NotNil(t, f)
+
+	var content string
+	collect := func(r *melody.AggregatedResult) {
+		if r != nil && r.Content != nil {
+			content += *r.Content
+		}
+	}
+	for _, chunk := range []string{"a\x00b", "c\x00STOP", "d"} {
+		r, err := f.WriteDecoded(chunk)
+		require.NoError(t, err)
+		collect(r)
+	}
+	r, err := f.FlushPartials()
+	require.NoError(t, err)
+	collect(r)
+
+	require.Equal(t, "a\x00bc", content)
+}
