@@ -699,10 +699,20 @@ mod tests {
 
     #[test]
     fn test_render_cmd3_jinja_from_liquid_dir() {
-        for (test_name, input_json, expected, _) in read_test_cases("cmd3") {
+        for (test_name, input_json, mut expected, _) in read_test_cases("cmd3") {
             println!("Running cmd3 jinja liquid test case: {}", test_name);
             let mut opts = deserialize::<_, RenderCmd3Options>(&input_json).unwrap();
             opts.use_jinja = true;
+            // Unlike the liquid template, the cmd3-v1 jinja template opens the response,
+            // ahead of any response prefix, when there are no tools and reasoning is not
+            // enabled.
+            if opts.template_jinja.is_empty()
+                && opts.available_tools.is_empty()
+                && opts.reasoning_type != Some(ReasoningType::Enabled)
+            {
+                let prefix_len = opts.response_prefix.as_deref().map_or(0, str::len);
+                expected.insert_str(expected.len() - prefix_len, "<|START_RESPONSE|>");
+            }
             let rendered = render_cmd3(&opts).unwrap();
             assert_eq!(expected, rendered, "Failed test: {}", test_name);
         }
