@@ -58,7 +58,7 @@ Update `release/main.go` if the Go tokenizer API changes. The default plan is to
 One PR on `jasonozuzu/pts-9549-fix-nul-truncation-at-the-melody` containing Phases 1–5 and the version bump (Q7). Suggested commit order, so it can be reviewed commit by commit:
 
 1. The `ffi_str` types and helpers, plus the header additions.
-2. Tokenizer `*_with_len` symbols, panic safety for the construction functions, `tokenizers.h` drift fixes, the Go wrapper switch and tokenizer tests.
+2. Tokenizer `*_with_len` symbols, panic safety for the construction functions, the `tokenizers.h` `max_len` fix, the Go wrapper switch and tokenizer tests.
 3. `ffi.rs` `_with_len` inputs (filter, vision, templating), the `melody.h` `...WithLen` structs and the Go switch.
 4. `ffi.rs` `_with_len` outputs and free functions, the Go readers, and tests.
 5. The version bump to `0.16.0` and `Cargo.lock`.

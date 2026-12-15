@@ -36,7 +36,7 @@ See `ANSWERS_001.md`.
 - **Invalid UTF-8 in tokenizer input:** keep today's empty-encoding behaviour (Q5).
 - **NUL in rendered prompts:** pass it through byte-for-byte (Q6).
 - **Delivery:** one PR, one release (Q7).
-- **Headers:** fix the drift by hand; no layout tests, no cbindgen (Q8).
+- **Headers:** edited by hand; no layout tests, no cbindgen (Q8). Of the existing `tokenizers.h` mismatches, only `max_len` is fixed (Q17).
 - **Communication:** no customer communication for the embedding change (Q9).
 - **Deprecated symbols:** remove them in the first minor release after blobheart is on `0.16.x`, via a follow-up ticket (Q10).
 - **Tokenizer construction failures:** Go's `FromBytes` / `FromBytesWithTruncation` / `FromFile` return a real `error` when Rust returns NULL after a caught panic (Q11).
@@ -49,7 +49,7 @@ Status: **planning closed; ready to execute.**
 | File | Content |
 |---|---|
 | `PLAN_01_string_abi.md` | Shared pointer-plus-length string types and helpers in Rust, the C header and Go |
-| `PLAN_02_tokenizer.md` | Tokenizer `encode` / `decode` / token strings, panic safety, header drift fixes |
+| `PLAN_02_tokenizer.md` | Tokenizer `encode` / `decode` / token strings, construction panic safety, `max_len` header fix |
 | `PLAN_03_ffi_inputs.md` | Go-to-Rust strings in filter, vision and templating |
 | `PLAN_04_ffi_outputs.md` | Rust-to-Go strings in filter, render and vision results |
 | `PLAN_05_tests_release.md` | Tests, smoke test, version bump, release and downstream rollout |

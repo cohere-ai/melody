@@ -144,3 +144,11 @@ Reasoning: no clash exists today (blobheart links no other tokenizer or cgo libr
 - c. Catch it, signal with `ids == NULL`, and have the Go wrapper panic so the HTTP server returns a 500 for that request only.
 
 **Answer: b.** Applied to `decode_with_len` too, for consistency. Panic catching stays only on the construction functions (Q11).
+
+## Q17. Which existing `tokenizers.h` mismatches should be fixed?
+
+- a. Only `max_len` (`uint32_t` → `size_t`); drop the `Buffer.tokens`, `Buffer.len` and `add_special_token` fixes.
+- b. None of them; only add the new declarations.
+- c. All four.
+
+**Answer: a.** The other three are harmless at runtime and sit on the deprecated `Buffer`, so fixing them is churn. `max_len` stays in active use (the Embed truncation path) and the fix is one line.

@@ -34,18 +34,15 @@ void free_buffer_with_len(struct BufferWithLen buf);
 
 `free_buffer_with_len` frees each token with `MelodyStr::free`, then the token array, then the numeric arrays as `free_buffer` does today.
 
-## Header drift to fix in `tokenizers.h`
+## Existing `tokenizers.h` mismatches
 
-These are existing mismatches between the header and Rust:
+Only one existing mismatch is fixed (Q17): `from_bytes_with_truncation`'s `max_len` is `uint32_t` in the header but `usize` in Rust. Change the header to `size_t`. Go passes a 32-bit value into a 64-bit argument, and the calling conventions don't guarantee the upper bits are zero. It has worked in practice, but this function stays in use (blobheart's Embed truncation path) and the fix is one line.
 
-| Item | Header | Rust | Fix |
-|---|---|---|---|
-| `Buffer.tokens` | `char *` | `*mut *mut c_char` | `char **` |
-| `Buffer.len` | `uint32_t` | `usize` | `size_t`. It works today only because the machine is little-endian and padding makes the sizes match. |
-| `from_bytes_with_truncation` `max_len` | `uint32_t` | `usize` | `size_t`. Go passes a 32-bit value into a 64-bit argument, so the upper register bits aren't guaranteed to be zero. |
-| `EncodeOptions.add_special_token` | singular | `add_special_tokens` | Cosmetic, but rename for clarity. Field order and layout already match. |
+These mismatches are left alone on purpose. They're harmless at runtime, and they sit on the old `Buffer`, which Go stops using:
 
-The Go code changes too: `uintVecToSlice` / `offsetVecToSlice` keep working, and `res.len` becomes `C.size_t`.
+- `Buffer.tokens`: declared `char *`, really `char **`. Go casts the pointer itself.
+- `Buffer.len`: declared `uint32_t`, really `usize`. Same size thanks to padding, and correct on little-endian targets.
+- `EncodeOptions.add_special_token`: the name differs from Rust's, but the layout matches.
 
 ## Go wrapper (`tokenizer.go`)
 
