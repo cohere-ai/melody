@@ -136,3 +136,11 @@ Reasoning: no clash exists today (blobheart links no other tokenizer or cgo libr
 - c. Add an `error` field plus a new error-returning Go method (e.g. `EncodeE`), and switch blobheart to it.
 
 **Answer: a.** The user first chose b, then dropped the blobheart follow-up. The `error` field is dropped: Go's `Encode` has no error return, so the wrapper would discard it anyway. `BufferWithLen` differs from `Buffer` only in its token strings (`MelodyStr`) and its `len` (`size_t`).
+
+## Q16. What should happen when the tokenizer fails while encoding (today the process aborts)?
+
+- a. Catch the panic and return an empty result: no crash, but silent.
+- b. Keep today's abort: don't catch panics in encode.
+- c. Catch it, signal with `ids == NULL`, and have the Go wrapper panic so the HTTP server returns a 500 for that request only.
+
+**Answer: b.** Applied to `decode_with_len` too, for consistency. Panic catching stays only on the construction functions (Q11).

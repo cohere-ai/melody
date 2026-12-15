@@ -40,6 +40,7 @@ See `ANSWERS_001.md`.
 - **Communication:** no customer communication for the embedding change (Q9).
 - **Deprecated symbols:** remove them in the first minor release after blobheart is on `0.16.x`, via a follow-up ticket (Q10).
 - **Tokenizer construction failures:** Go's `FromBytes` / `FromBytesWithTruncation` / `FromFile` return a real `error` when Rust returns NULL after a caught panic (Q11).
+- **Tokenizer encode/decode failures:** keep today's behaviour, where a tokenizer error aborts the process. `BufferWithLen` has no error field (Q15, Q16).
 
 Status: **planning closed; ready to execute.**
 
