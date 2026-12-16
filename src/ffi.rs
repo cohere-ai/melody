@@ -281,7 +281,7 @@ impl ErrorResponse for CAggregatedResultResponse {
 /// Type discriminant for [`CVisionSegment`].
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum CVisionSegmentype {
+pub enum CVisionSegmentType {
     /// Markdown / plain text segment.
     Text = 0,
     /// Structured `[visual_element]` segment.
@@ -323,7 +323,7 @@ pub struct CVisionElement {
 #[repr(C)]
 pub struct CVisionSegment {
     /// Segment type (`text` or `element`).
-    pub type_: CVisionSegmentype,
+    pub type_: CVisionSegmentType,
     /// Text content when `type_ == Text` (null otherwise).
     pub text: MelodyStr,
     /// Element content when `type_ == Element` (null otherwise).
@@ -971,7 +971,7 @@ pub enum CRole {
 /// Represents the type of content in a message.
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub enum CContentype {
+pub enum CContentType {
     /// Unknown or unspecified content type.
     Unknown = 0,
     /// Text content.
@@ -1066,7 +1066,7 @@ pub struct CImage {
 #[repr(C)]
 pub struct CContent {
     /// Content type enum
-    pub content_type: CContentype,
+    pub content_type: CContentType,
     /// Text content (null if None)
     pub text: MelodyStr,
     /// Thinking content (null if None)
@@ -1235,15 +1235,15 @@ fn map_role(r: CRole) -> Role {
     }
 }
 
-/// Maps a `CContentype` to a Rust `ContentType`.
-fn map_content_type(t: CContentype) -> ContentType {
+/// Maps a `CContentType` to a Rust `ContentType`.
+fn map_content_type(t: CContentType) -> ContentType {
     match t {
-        CContentype::Unknown => ContentType::Unknown,
-        CContentype::Text => ContentType::Text,
-        CContentype::Thinking => ContentType::Thinking,
-        CContentype::Image => ContentType::Image,
-        CContentype::Document => ContentType::Document,
-        CContentype::Multipart => ContentType::Multipart,
+        CContentType::Unknown => ContentType::Unknown,
+        CContentType::Text => ContentType::Text,
+        CContentType::Thinking => ContentType::Thinking,
+        CContentType::Image => ContentType::Image,
+        CContentType::Document => ContentType::Document,
+        CContentType::Multipart => ContentType::Multipart,
     }
 }
 
@@ -1685,12 +1685,12 @@ unsafe fn convert_vision_generation_to_c(parsed: VisionGeneration) -> *mut CVisi
 unsafe fn convert_vision_segment_to_c(segment: VisionSegment) -> CVisionSegment {
     match segment {
         VisionSegment::Text { text } => CVisionSegment {
-            type_: CVisionSegmentype::Text,
+            type_: CVisionSegmentType::Text,
             text: MelodyStr::from_string(text),
             element: ptr::null_mut(),
         },
         VisionSegment::Element { element } => CVisionSegment {
-            type_: CVisionSegmentype::Element,
+            type_: CVisionSegmentType::Element,
             text: MelodyStr::ABSENT,
             element: Box::into_raw(Box::new(unsafe { convert_vision_element_to_c(element) })),
         },

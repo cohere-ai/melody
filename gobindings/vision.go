@@ -77,7 +77,7 @@ func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, erro
 		res = C.melody_parse_vision_generation_with_len(toMelodyStr(text))
 	}
 	if res == nil {
-		return nil, errors.New("melody_parse_vision_generation returned null result struct")
+		return nil, errors.New("melody_parse_vision_generation_with_len returned null result struct")
 	}
 	defer C.melody_vision_generation_free_with_len(res)
 
@@ -85,7 +85,7 @@ func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, erro
 		return nil, errors.New(C.GoString(res.error))
 	}
 	if res.result == nil {
-		return nil, errors.New("melody_parse_vision_generation returned neither result nor error")
+		return nil, errors.New("melody_parse_vision_generation_with_len returned neither result nor error")
 	}
 
 	return convertCVisionGeneration(res.result)

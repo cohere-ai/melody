@@ -156,7 +156,7 @@ go test -count=1 ./gobindings/... -c
 
 ```bash
 gdb ./gobindings.test
-break melody_render_cmd3
+break melody_render_cmd3_with_len
 run
 ```
 

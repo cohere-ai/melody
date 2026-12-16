@@ -1007,7 +1007,7 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 	// Call into Rust
 	res := C.melody_render_cmd3_with_len(&cOpts)
 	if res == nil {
-		return "", errors.New("melody_render_cmd3 returned null result struct")
+		return "", errors.New("melody_render_cmd3_with_len returned null result struct")
 	}
 	defer C.melody_render_result_free_with_len(res)
 
@@ -1017,7 +1017,7 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 	if res.error != nil {
 		return "", errors.New(C.GoString(res.error))
 	}
-	return "", errors.New("melody_render_cmd3 returned neither result nor error")
+	return "", errors.New("melody_render_cmd3_with_len returned neither result nor error")
 }
 
 // buildCCmd4Options marshals RenderCmd4Options-shaped options into the C-side
@@ -1082,7 +1082,7 @@ func RenderCMD4(opts RenderCmd4Options) (string, error) {
 
 	res := C.melody_render_cmd4_with_len(&cOpts)
 	if res == nil {
-		return "", errors.New("melody_render_cmd4 returned null result struct")
+		return "", errors.New("melody_render_cmd4_with_len returned null result struct")
 	}
 	defer C.melody_render_result_free_with_len(res)
 
@@ -1092,7 +1092,7 @@ func RenderCMD4(opts RenderCmd4Options) (string, error) {
 	if res.error != nil {
 		return "", errors.New(C.GoString(res.error))
 	}
-	return "", errors.New("melody_render_cmd4 returned neither result nor error")
+	return "", errors.New("melody_render_cmd4_with_len returned neither result nor error")
 }
 
 // RenderCMD5 renders CMD5 using the Rust templating engine via FFI.
@@ -1107,7 +1107,7 @@ func RenderCMD5(opts RenderCmd5Options) (string, error) {
 
 	res := C.melody_render_cmd5_with_len(&cOpts)
 	if res == nil {
-		return "", errors.New("melody_render_cmd5 returned null result struct")
+		return "", errors.New("melody_render_cmd5_with_len returned null result struct")
 	}
 	defer C.melody_render_result_free_with_len(res)
 
@@ -1117,5 +1117,5 @@ func RenderCMD5(opts RenderCmd5Options) (string, error) {
 	if res.error != nil {
 		return "", errors.New(C.GoString(res.error))
 	}
-	return "", errors.New("melody_render_cmd5 returned neither result nor error")
+	return "", errors.New("melody_render_cmd5_with_len returned neither result nor error")
 }
