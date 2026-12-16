@@ -14,7 +14,15 @@ import (
 	"fmt"
 	"io"
 	"unsafe"
+
+	"github.com/cohere-ai/melody/gobindings/internal/cstr"
 )
+
+// cString is C.CString with NUL bytes replaced by cstr.NULReplacement. cgo C
+// types are per package, so this cannot share gobindings' cString.
+func cString(s string) *C.char {
+	return C.CString(cstr.ReplaceNUL(s))
+}
 
 type Tokenizer struct {
 	tokenizer unsafe.Pointer
@@ -121,7 +129,7 @@ func offsetVecToSlice(arrPtr *C.size_t, tokenLength int) []Offset {
 }
 
 func (t *Tokenizer) Encode(str string, addSpecialTokens bool) ([]uint32, []string) {
-	cStr := C.CString(str)
+	cStr := cString(str)
 	defer C.free(unsafe.Pointer(cStr))
 	options := encodeOpts{
 		AddSpecialTokens: C.bool(addSpecialTokens),
@@ -187,7 +195,7 @@ func WithReturnOffsets() EncodeOption {
 }
 
 func (t *Tokenizer) EncodeWithOptions(str string, addSpecialTokens bool, opts ...EncodeOption) Encoding {
-	cStr := C.CString(str)
+	cStr := cString(str)
 	defer C.free(unsafe.Pointer(cStr))
 
 	encOptions := encodeOpts{
