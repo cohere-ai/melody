@@ -70,7 +70,7 @@ func ParseTruncatedVisionGeneration(text string) (*VisionGeneration, error) {
 }
 
 func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, error) {
-	var res *C.CVisionGenerationResponseWithLen
+	var res *C.CVisionGenerationResponse
 	if truncated {
 		res = C.melody_parse_truncated_vision_generation_with_len(toMelodyStr(text))
 	} else {
@@ -91,7 +91,7 @@ func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, erro
 	return convertCVisionGeneration(res.result)
 }
 
-func convertCVisionGeneration(cGen *C.CVisionGenerationWithLen) (*VisionGeneration, error) {
+func convertCVisionGeneration(cGen *C.CVisionGeneration) (*VisionGeneration, error) {
 	out := &VisionGeneration{}
 	if cGen.segments == nil || cGen.segments_len == 0 {
 		return out, nil
@@ -108,7 +108,7 @@ func convertCVisionGeneration(cGen *C.CVisionGenerationWithLen) (*VisionGenerati
 	return out, nil
 }
 
-func convertCVisionSegment(cs C.CVisionSegmentWithLen) (VisionSegment, error) {
+func convertCVisionSegment(cs C.CVisionSegment) (VisionSegment, error) {
 	switch cs.type_ {
 	case C.CVisionSegmentType_Text:
 		return VisionSegment{
@@ -126,7 +126,7 @@ func convertCVisionSegment(cs C.CVisionSegmentWithLen) (VisionSegment, error) {
 	}
 }
 
-func convertCVisionElement(ce *C.CVisionElementWithLen) *VisionElement {
+func convertCVisionElement(ce *C.CVisionElement) *VisionElement {
 	el := &VisionElement{
 		Type: fromMelodyStr(ce.element_type),
 	}

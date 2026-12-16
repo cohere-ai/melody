@@ -261,7 +261,7 @@ func (f *cFilter) flushPartials() (*AggregatedResult, error) {
 }
 
 // Helper to convert C array of FilterToolParameter to Go slice
-func convertCFilterToolParameters(cParams *C.CFilterToolParameterWithLen, length C.size_t) []FilterToolParameter {
+func convertCFilterToolParameters(cParams *C.CFilterToolParameter, length C.size_t) []FilterToolParameter {
 	if cParams == nil || length == 0 {
 		return nil
 	}
@@ -277,7 +277,7 @@ func convertCFilterToolParameters(cParams *C.CFilterToolParameterWithLen, length
 }
 
 // convertCAggregatedResult converts a C aggregated result to Go AggregatedResult
-func convertCAggregatedResult(cResult *C.CAggregatedResultWithLen) *AggregatedResult {
+func convertCAggregatedResult(cResult *C.CAggregatedResult) *AggregatedResult {
 	if cResult == nil {
 		return nil
 	}
@@ -329,7 +329,7 @@ func convertCAggregatedResult(cResult *C.CAggregatedResultWithLen) *AggregatedRe
 }
 
 // convertCCitation converts a C citation to Go FilterCitation
-func convertCCitation(cCitation *C.CFilterCitationWithLen) FilterCitation {
+func convertCCitation(cCitation *C.CFilterCitation) FilterCitation {
 	citation := FilterCitation{
 		StartIndex: uint(cCitation.start_index),
 		EndIndex:   uint(cCitation.end_index),
@@ -773,15 +773,15 @@ func buildCDocuments(a *cAllocator, docs []orderedjson.Object) (**C.char, C.size
 	return base, C.size_t(n)
 }
 
-func buildCTools(a *cAllocator, tools []Tool) (*C.CToolWithLen, C.size_t) {
+func buildCTools(a *cAllocator, tools []Tool) (*C.CTool, C.size_t) {
 	if len(tools) == 0 {
 		return nil, 0
 	}
 	n := len(tools)
-	var sample C.CToolWithLen
+	var sample C.CTool
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CToolWithLen)(a.Malloc(size))
-	var arr []C.CToolWithLen = unsafe.Slice(base, n)
+	base := (*C.CTool)(a.Malloc(size))
+	var arr []C.CTool = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		arr[i].name = a.MelodyStr(tools[i].Name)
 		arr[i].description = a.MelodyStr(tools[i].Description)
@@ -790,15 +790,15 @@ func buildCTools(a *cAllocator, tools []Tool) (*C.CToolWithLen, C.size_t) {
 	return base, C.size_t(n)
 }
 
-func buildCContents(a *cAllocator, contents []Content) (*C.CContentWithLen, C.size_t) {
+func buildCContents(a *cAllocator, contents []Content) (*C.CContent, C.size_t) {
 	if len(contents) == 0 {
 		return nil, 0
 	}
 	n := len(contents)
-	var sample C.CContentWithLen
+	var sample C.CContent
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CContentWithLen)(a.Malloc(size))
-	var arr []C.CContentWithLen = unsafe.Slice(base, n)
+	base := (*C.CContent)(a.Malloc(size))
+	var arr []C.CContent = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		c := contents[i]
 		arr[i].content_type = contentTypeToC(c.Type)
@@ -812,9 +812,9 @@ func buildCContents(a *cAllocator, contents []Content) (*C.CContentWithLen, C.si
 
 		// image (optional)
 		if c.Image != nil {
-			var imgSample C.CImageWithLen
+			var imgSample C.CImage
 			imgPtr := a.Malloc(unsafe.Sizeof(imgSample))
-			img := (*C.CImageWithLen)(imgPtr)
+			img := (*C.CImage)(imgPtr)
 			img.template_placeholder = a.MelodyStr(c.Image.TemplatePlaceholder)
 			arr[i].image = img
 		}
@@ -832,15 +832,15 @@ func buildCContents(a *cAllocator, contents []Content) (*C.CContentWithLen, C.si
 	return base, C.size_t(n)
 }
 
-func buildCToolCalls(a *cAllocator, calls []ToolCall) (*C.CToolCallWithLen, C.size_t) {
+func buildCToolCalls(a *cAllocator, calls []ToolCall) (*C.CToolCall, C.size_t) {
 	if len(calls) == 0 {
 		return nil, 0
 	}
 	n := len(calls)
-	var sample C.CToolCallWithLen
+	var sample C.CToolCall
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CToolCallWithLen)(a.Malloc(size))
-	var arr []C.CToolCallWithLen = unsafe.Slice(base, n)
+	base := (*C.CToolCall)(a.Malloc(size))
+	var arr []C.CToolCall = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		tc := calls[i]
 		arr[i].id = a.MelodyStr(tc.ID)
@@ -883,15 +883,15 @@ func buildCSources(a *cAllocator, sources []Source) (*C.CSource, C.size_t) {
 	return base, C.size_t(n)
 }
 
-func buildCCitations(a *cAllocator, citations []FilterCitation) (*C.CFilterCitationWithLen, C.size_t) {
+func buildCCitations(a *cAllocator, citations []FilterCitation) (*C.CFilterCitation, C.size_t) {
 	if len(citations) == 0 {
 		return nil, 0
 	}
 	n := len(citations)
-	var sample C.CFilterCitationWithLen
+	var sample C.CFilterCitation
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CFilterCitationWithLen)(a.Malloc(size))
-	var arr []C.CFilterCitationWithLen = unsafe.Slice(base, n)
+	base := (*C.CFilterCitation)(a.Malloc(size))
+	var arr []C.CFilterCitation = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		cit := citations[i]
 		arr[i].start_index = C.size_t(cit.StartIndex)
@@ -903,15 +903,15 @@ func buildCCitations(a *cAllocator, citations []FilterCitation) (*C.CFilterCitat
 	return base, C.size_t(n)
 }
 
-func buildCMessages(a *cAllocator, msgs []Message) (*C.CMessageWithLen, C.size_t) {
+func buildCMessages(a *cAllocator, msgs []Message) (*C.CMessage, C.size_t) {
 	if len(msgs) == 0 {
 		return nil, 0
 	}
 	n := len(msgs)
-	var sample C.CMessageWithLen
+	var sample C.CMessage
 	size := uintptr(n) * unsafe.Sizeof(sample)
-	base := (*C.CMessageWithLen)(a.Malloc(size))
-	var arr []C.CMessageWithLen = unsafe.Slice(base, n)
+	base := (*C.CMessage)(a.Malloc(size))
+	var arr []C.CMessage = unsafe.Slice(base, n)
 	for i := 0; i < n; i++ {
 		m := msgs[i]
 		arr[i].role = roleToC(m.Role)
@@ -977,7 +977,7 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 	escapedTokens := jsonCString(&a, opts.EscapedSpecialTokens)
 
 	// Build options struct (lives on Go stack; nested buffers are C-allocated)
-	cOpts := C.CRenderCmd3OptionsWithLen{
+	cOpts := C.CRenderCmd3Options{
 		messages:                        cMsgs,
 		messages_len:                    cMsgsLen,
 		template:                        a.MelodyStr(opts.Template),
@@ -1023,7 +1023,7 @@ func RenderCMD3(opts RenderCmd3Options) (string, error) {
 // buildCCmd4Options marshals RenderCmd4Options-shaped options into the C-side
 // CRenderCmd4Options struct (also used for CMD5 since it shares the layout).
 // Allocations are tracked in the provided allocator and freed by the caller.
-func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4OptionsWithLen {
+func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4Options {
 	cMsgs, cMsgsLen := buildCMessages(a, opts.Messages)
 	cDocs, cDocsLen := buildCDocuments(a, opts.Documents)
 	cTools, cToolsLen := buildCTools(a, opts.AvailableTools)
@@ -1045,7 +1045,7 @@ func buildCCmd4Options(a *cAllocator, opts RenderCmd4Options) C.CRenderCmd4Optio
 	additionalFields := jsonCString(a, opts.AdditionalTemplateFields)
 	escapedTokens := jsonCString(a, opts.EscapedSpecialTokens)
 
-	cOpts := C.CRenderCmd4OptionsWithLen{
+	cOpts := C.CRenderCmd4Options{
 		messages:                        cMsgs,
 		messages_len:                    cMsgsLen,
 		template:                        a.MelodyStr(opts.Template),

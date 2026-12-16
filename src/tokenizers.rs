@@ -12,33 +12,14 @@ pub struct TokenizerOptions {
     encode_special_tokens: bool,
 }
 
-/// C-compatible buffer containing tokenization results.
-///
-/// This structure holds the output from tokenization operations, including
-/// token IDs and various metadata. All pointer fields must be freed with
-/// `free_buffer` to avoid memory leaks.
-///
-/// Deprecated: use `BufferWithLen` (returned by `encode_with_len`).
-#[repr(C)]
-pub struct Buffer {
-    ids: *mut u32,
-    type_ids: *mut u32,
-    special_tokens_mask: *mut u32,
-    attention_mask: *mut u32,
-    tokens: *mut *mut libc::c_char,
-    offsets: *mut usize,
-    len: usize,
-}
-
 /// C-compatible buffer containing tokenization results, returned by
 /// `encode_with_len`.
 ///
-/// Same layout as `Buffer`, except that token strings are length-delimited
-/// `MelodyStr`s (so they may contain NUL). Every array holds `len` entries,
-/// except `offsets`, which holds `2 * len` (start, end) pairs. Free it with
-/// `free_buffer_with_len`.
+/// Token strings are length-delimited `MelodyStr`s, so they may contain NUL.
+/// Every array holds `len` entries, except `offsets`, which holds `2 * len`
+/// (start, end) pairs. Free it with `free_buffer_with_len`.
 #[repr(C)]
-pub struct BufferWithLen {
+pub struct Buffer {
     ids: *mut u32,
     type_ids: *mut u32,
     special_tokens_mask: *mut u32,
@@ -157,18 +138,6 @@ unsafe fn tokenizer_ref<'a>(ptr: *mut libc::c_void) -> &'a Tokenizer {
     unsafe { ptr.cast::<Tokenizer>().as_ref() }.expect("failed to cast tokenizer")
 }
 
-fn encode_impl(tokenizer: &Tokenizer, message: &str, options: &EncodeOptions) -> Encoding {
-    tokenizer
-        .encode(message, options.add_special_tokens)
-        .expect("failed to encode input")
-}
-
-fn decode_impl(tokenizer: &Tokenizer, ids: &[u32], skip_special_tokens: bool) -> String {
-    tokenizer
-        .decode(ids, skip_special_tokens)
-        .expect("failed to decode input")
-}
-
 fn into_raw_array<T>(values: Vec<T>) -> *mut T {
     Box::into_raw(values.into_boxed_slice()).cast::<T>()
 }
@@ -184,17 +153,19 @@ unsafe fn free_raw_array<T>(array: *mut T, len: usize) -> Vec<T> {
     unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(array, len)) }.into_vec()
 }
 
-/// The arrays shared by `Buffer` and `BufferWithLen`.
-struct NumericArrays {
-    ids: *mut u32,
-    type_ids: *mut u32,
-    special_tokens_mask: *mut u32,
-    attention_mask: *mut u32,
-    offsets: *mut usize,
-    len: usize,
-}
+impl Buffer {
+    fn empty() -> Self {
+        Buffer {
+            ids: ptr::null_mut(),
+            type_ids: ptr::null_mut(),
+            special_tokens_mask: ptr::null_mut(),
+            attention_mask: ptr::null_mut(),
+            tokens: ptr::null_mut(),
+            offsets: ptr::null_mut(),
+            len: 0,
+        }
+    }
 
-impl NumericArrays {
     fn new(encoding: &Encoding, options: &EncodeOptions) -> Self {
         let optional = |enabled: bool, values: &[u32]| {
             if enabled {
@@ -202,6 +173,18 @@ impl NumericArrays {
             } else {
                 ptr::null_mut()
             }
+        };
+        let tokens = if options.return_tokens {
+            into_raw_array(
+                encoding
+                    .get_tokens()
+                    .iter()
+                    .cloned()
+                    .map(MelodyStr::from_string)
+                    .collect(),
+            )
+        } else {
+            ptr::null_mut()
         };
         let offsets = if options.return_offsets {
             into_raw_array(
@@ -214,7 +197,7 @@ impl NumericArrays {
         } else {
             ptr::null_mut()
         };
-        NumericArrays {
+        Buffer {
             ids: into_raw_array(encoding.get_ids().to_vec()),
             type_ids: optional(options.return_type_ids, encoding.get_type_ids()),
             special_tokens_mask: optional(
@@ -222,99 +205,16 @@ impl NumericArrays {
                 encoding.get_special_tokens_mask(),
             ),
             attention_mask: optional(options.return_attention_mask, encoding.get_attention_mask()),
+            tokens,
             offsets,
             len: encoding.len(),
         }
-    }
-
-    /// # Safety
-    ///
-    /// Every pointer must be null or come from `NumericArrays::new` with the
-    /// same `len`.
-    unsafe fn free(self) {
-        unsafe {
-            free_raw_array(self.ids, self.len);
-            free_raw_array(self.type_ids, self.len);
-            free_raw_array(self.special_tokens_mask, self.len);
-            free_raw_array(self.attention_mask, self.len);
-            free_raw_array(self.offsets, self.len * 2);
-        }
-    }
-}
-
-fn tokens_array<T>(
-    encoding: &Encoding,
-    options: &EncodeOptions,
-    to_raw: impl Fn(String) -> T,
-) -> *mut T {
-    if !options.return_tokens {
-        return ptr::null_mut();
-    }
-    into_raw_array(encoding.get_tokens().iter().cloned().map(to_raw).collect())
-}
-
-/// Encodes a text string into token IDs.
-///
-/// Tokenizes the input text and returns a `Buffer` containing the results.
-/// The buffer contents depend on the `EncodeOptions` configuration.
-///
-/// Deprecated: use `encode_with_len`. This function stops reading `message`
-/// at the first NUL byte.
-///
-/// # Arguments
-///
-/// * `ptr` - Pointer to a `Tokenizer` instance
-/// * `message` - Null-terminated C string to encode
-/// * `options` - Options controlling what information to return
-///
-/// # Returns
-///
-/// A `Buffer` containing the encoding results. Must be freed with `free_buffer`.
-///
-/// # Safety
-///
-/// - `ptr` must be a valid `Tokenizer` pointer
-/// - `message` must be a valid null-terminated C string
-/// - The returned `Buffer` must be freed with `free_buffer`
-#[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn encode(
-    ptr: *mut libc::c_void,
-    message: *const libc::c_char,
-    options: &EncodeOptions,
-) -> Buffer {
-    let tokenizer = unsafe { tokenizer_ref(ptr) };
-    let message_cstr = unsafe { CStr::from_ptr(message) };
-    let Ok(message) = message_cstr.to_str() else {
-        return Buffer {
-            ids: ptr::null_mut(),
-            tokens: ptr::null_mut(),
-            len: 0,
-            type_ids: ptr::null_mut(),
-            special_tokens_mask: ptr::null_mut(),
-            attention_mask: ptr::null_mut(),
-            offsets: ptr::null_mut(),
-        };
-    };
-
-    let encoding = encode_impl(tokenizer, message, options);
-    let arrays = NumericArrays::new(&encoding, options);
-    Buffer {
-        ids: arrays.ids,
-        type_ids: arrays.type_ids,
-        special_tokens_mask: arrays.special_tokens_mask,
-        attention_mask: arrays.attention_mask,
-        tokens: tokens_array(&encoding, options, |s| {
-            std::ffi::CString::new(s).unwrap().into_raw()
-        }),
-        offsets: arrays.offsets,
-        len: arrays.len,
     }
 }
 
 /// Encodes a length-delimited string into token IDs.
 ///
-/// Unlike `encode`, the whole of `message` is encoded, including NUL bytes.
+/// The whole of `message` is encoded, including NUL bytes.
 /// An absent or empty `message` is encoded as `""`. If `message` is not valid
 /// UTF-8, an empty buffer is returned (all pointers null, `len` 0).
 ///
@@ -326,96 +226,36 @@ pub unsafe extern "C" fn encode(
 ///
 /// # Returns
 ///
-/// A `BufferWithLen` containing the encoding results. Must be freed with
+/// A `Buffer` containing the encoding results. Must be freed with
 /// `free_buffer_with_len`.
 ///
 /// # Safety
 ///
 /// - `ptr` must be a valid `Tokenizer` pointer
 /// - `message` must satisfy the requirements of `MelodyStr::as_bytes`
-/// - The returned `BufferWithLen` must be freed with `free_buffer_with_len`
+/// - The returned `Buffer` must be freed with `free_buffer_with_len`
 #[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn encode_with_len(
     ptr: *mut libc::c_void,
     message: MelodyStr,
     options: &EncodeOptions,
-) -> BufferWithLen {
+) -> Buffer {
     let tokenizer = unsafe { tokenizer_ref(ptr) };
     let message = match unsafe { message.to_str_strict() } {
         None => "",
         Some(Ok(message)) => message,
-        Some(Err(_)) => {
-            return BufferWithLen {
-                ids: ptr::null_mut(),
-                type_ids: ptr::null_mut(),
-                special_tokens_mask: ptr::null_mut(),
-                attention_mask: ptr::null_mut(),
-                tokens: ptr::null_mut(),
-                offsets: ptr::null_mut(),
-                len: 0,
-            };
-        }
+        Some(Err(_)) => return Buffer::empty(),
     };
-
-    let encoding = encode_impl(tokenizer, message, options);
-    let arrays = NumericArrays::new(&encoding, options);
-    BufferWithLen {
-        ids: arrays.ids,
-        type_ids: arrays.type_ids,
-        special_tokens_mask: arrays.special_tokens_mask,
-        attention_mask: arrays.attention_mask,
-        tokens: tokens_array(&encoding, options, MelodyStr::from_string),
-        offsets: arrays.offsets,
-        len: arrays.len,
-    }
-}
-
-/// Decodes token IDs back into text.
-///
-/// Converts an array of token IDs back into a human-readable string.
-///
-/// Deprecated: use `decode_with_len`. This function returns null when the
-/// decoded text contains a NUL byte.
-///
-/// # Arguments
-///
-/// * `ptr` - Pointer to a `Tokenizer` instance
-/// * `ids` - Array of token IDs to decode
-/// * `len` - Number of token IDs in the array
-/// * `skip_special_tokens` - Whether to omit special tokens from the output
-///
-/// # Returns
-///
-/// Null-terminated C string containing the decoded text, or null if decoding fails.
-/// Must be freed with `free_string`.
-///
-/// # Safety
-///
-/// - `ptr` must be a valid `Tokenizer` pointer
-/// - `ids` must point to an array of at least `len` u32 values
-/// - The returned string must be freed with `free_string`
-#[allow(clippy::missing_panics_doc, clippy::missing_safety_doc)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn decode(
-    ptr: *mut libc::c_void,
-    ids: *const u32,
-    len: u32,
-    skip_special_tokens: bool,
-) -> *mut libc::c_char {
-    let tokenizer = unsafe { tokenizer_ref(ptr) };
-    let ids_slice = unsafe { std::slice::from_raw_parts(ids, len as usize) };
-
-    let string = decode_impl(tokenizer, ids_slice, skip_special_tokens);
-    match std::ffi::CString::new(string) {
-        Ok(c_string) => c_string.into_raw(),
-        Err(_) => ptr::null_mut(),
-    }
+    let encoding = tokenizer
+        .encode(message, options.add_special_tokens)
+        .expect("failed to encode input");
+    Buffer::new(&encoding, options)
 }
 
 /// Decodes token IDs back into a length-delimited string.
 ///
-/// Unlike `decode`, NUL bytes in the decoded text are preserved.
+/// NUL bytes in the decoded text are preserved.
 ///
 /// # Arguments
 ///
@@ -447,7 +287,10 @@ pub unsafe extern "C" fn decode_with_len(
     } else {
         unsafe { std::slice::from_raw_parts(ids, len as usize) }
     };
-    MelodyStr::from_string(decode_impl(tokenizer, ids_slice, skip_special_tokens))
+    let decoded = tokenizer
+        .decode(ids_slice, skip_special_tokens)
+        .expect("failed to decode input");
+    MelodyStr::from_string(decoded)
 }
 
 /// Returns the vocabulary size of the tokenizer.
@@ -502,12 +345,9 @@ pub extern "C" fn free_tokenizer(ptr: *mut ::libc::c_void) {
     }
 }
 
-/// Frees a buffer returned from encoding.
+/// Frees a buffer returned from `encode_with_len`.
 ///
-/// Deallocates all memory associated with a `Buffer` structure,
-/// including all internal arrays.
-///
-/// Deprecated: use `encode_with_len` and `free_buffer_with_len`.
+/// Deallocates every token string, the token array and all other arrays.
 ///
 /// # Arguments
 ///
@@ -515,81 +355,20 @@ pub extern "C" fn free_tokenizer(ptr: *mut ::libc::c_void) {
 ///
 /// # Safety
 ///
-/// - `buf` must be a valid `Buffer` returned from `encode`
+/// - `buf` must be a valid `Buffer` returned from `encode_with_len`
 /// - `buf` must not be used after calling this function
 /// - All pointers in the buffer must be valid or null
 #[unsafe(no_mangle)]
-pub extern "C" fn free_buffer(buf: Buffer) {
-    unsafe {
-        for s in free_raw_array(buf.tokens, buf.len) {
-            drop(std::ffi::CString::from_raw(s));
-        }
-        NumericArrays {
-            ids: buf.ids,
-            type_ids: buf.type_ids,
-            special_tokens_mask: buf.special_tokens_mask,
-            attention_mask: buf.attention_mask,
-            offsets: buf.offsets,
-            len: buf.len,
-        }
-        .free();
-    }
-}
-
-/// Frees a buffer returned from `encode_with_len`.
-///
-/// Deallocates every token string, the token array and all other arrays.
-///
-/// # Arguments
-///
-/// * `buf` - The `BufferWithLen` to free
-///
-/// # Safety
-///
-/// - `buf` must be a valid `BufferWithLen` returned from `encode_with_len`
-/// - `buf` must not be used after calling this function
-/// - All pointers in the buffer must be valid or null
-#[unsafe(no_mangle)]
-pub extern "C" fn free_buffer_with_len(buf: BufferWithLen) {
+pub extern "C" fn free_buffer_with_len(buf: Buffer) {
     unsafe {
         for token in free_raw_array(buf.tokens, buf.len) {
             token.free();
         }
-        NumericArrays {
-            ids: buf.ids,
-            type_ids: buf.type_ids,
-            special_tokens_mask: buf.special_tokens_mask,
-            attention_mask: buf.attention_mask,
-            offsets: buf.offsets,
-            len: buf.len,
-        }
-        .free();
-    }
-}
-
-/// Frees a C string returned from decode.
-///
-/// Deallocates memory for a string returned by `decode`.
-///
-/// Deprecated: use `decode_with_len` and `melody_str_free`.
-///
-/// # Arguments
-///
-/// * `ptr` - Pointer to a C string to free
-///
-/// # Safety
-///
-/// - `ptr` must be a valid pointer returned from `decode`
-/// - `ptr` must not be used after calling this function
-/// - Calling with a null pointer is safe (no-op)
-#[allow(clippy::missing_safety_doc)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn free_string(ptr: *mut libc::c_char) {
-    if ptr.is_null() {
-        return;
-    }
-    unsafe {
-        drop(std::ffi::CString::from_raw(ptr));
+        free_raw_array(buf.ids, buf.len);
+        free_raw_array(buf.type_ids, buf.len);
+        free_raw_array(buf.special_tokens_mask, buf.len);
+        free_raw_array(buf.attention_mask, buf.len);
+        free_raw_array(buf.offsets, buf.len * 2);
     }
 }
 
@@ -637,7 +416,7 @@ mod tests {
         unsafe { std::slice::from_raw_parts(array, len) }
     }
 
-    fn assert_matches(buf: &BufferWithLen, expected: &Encoding) {
+    fn assert_matches(buf: &Buffer, expected: &Encoding) {
         let len = buf.len;
         assert_eq!(len, expected.len());
         unsafe {
