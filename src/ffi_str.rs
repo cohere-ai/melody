@@ -16,6 +16,13 @@ use std::borrow::Cow;
 use std::ptr;
 use std::str::Utf8Error;
 
+/// What every empty output points at.
+///
+/// An empty `Box<[u8]>` has the dangling address 0x1. Go aborts with "invalid
+/// pointer found on stack" when it copies a goroutine stack that holds a
+/// pointer below 4096, so outputs must never carry one.
+static EMPTY: u8 = 0;
+
 /// Pointer plus byte length. May contain NUL; not NUL-terminated.
 ///
 /// Mirrored by hand in `gobindings/melody.h` and
@@ -75,10 +82,16 @@ impl MelodyStr {
 
     /// Creates an output that owns the bytes of `s`.
     ///
-    /// An empty string gets a non-null pointer, so it reads as "present and
+    /// An empty string points at a static byte, so it reads as "present and
     /// empty" rather than "absent". Release it with [`MelodyStr::free`].
     #[must_use]
     pub fn from_string(s: String) -> MelodyStr {
+        if s.is_empty() {
+            return MelodyStr {
+                ptr: &raw const EMPTY,
+                len: 0,
+            };
+        }
         let bytes: Box<[u8]> = s.into_bytes().into_boxed_slice();
         let len = bytes.len();
         MelodyStr {
@@ -93,7 +106,7 @@ impl MelodyStr {
         s.map_or(MelodyStr::ABSENT, MelodyStr::from_string)
     }
 
-    /// Releases an output. Does nothing if it is absent.
+    /// Releases an output. Does nothing if it is absent or empty.
     ///
     /// # Safety
     ///
@@ -101,7 +114,7 @@ impl MelodyStr {
     /// absent) and must not be used afterwards. Never call this on an input:
     /// inputs point at memory owned by the caller.
     pub unsafe fn free(self) {
-        if self.ptr.is_null() {
+        if self.ptr.is_null() || self.len == 0 {
             return;
         }
         let slice = ptr::slice_from_raw_parts_mut(self.ptr.cast_mut(), self.len);
@@ -140,6 +153,20 @@ mod tests {
             assert_eq!(unsafe { out.to_str_strict() }, Some(Ok(s)));
             unsafe { out.free() };
         }
+    }
+
+    #[test]
+    fn test_empty_output_has_a_real_address() {
+        let out = MelodyStr::from_string(String::new());
+        assert!(
+            out.ptr as usize >= 4096,
+            "empty output points at {:p}; Go aborts on pointers below 4096",
+            out.ptr
+        );
+        assert_eq!(out.len, 0);
+        assert_eq!(unsafe { out.as_bytes() }, Some(&[][..]));
+        unsafe { out.free() };
+        unsafe { melody_str_free(MelodyStr::from_string(String::new())) };
     }
 
     #[test]

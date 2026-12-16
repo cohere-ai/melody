@@ -78,3 +78,9 @@ jobs:
         run: |
           go env -w GOPRIVATE=github.com/cohere-ai
           go test -v -count=1 ./gobindings/...
+
+      # Moves the goroutine stack at every function call in the bindings, so a
+      # bad pointer that Rust hands to Go (such as 0x1) aborts on every run.
+      - name: Run Go tests with forced stack moves
+        run: |
+          go test -count=1 -gcflags='github.com/cohere-ai/melody/gobindings/...=-d=maymorestack=runtime.mayMoreStackMove' ./gobindings/...

@@ -138,8 +138,14 @@ unsafe fn tokenizer_ref<'a>(ptr: *mut libc::c_void) -> &'a Tokenizer {
     unsafe { ptr.cast::<Tokenizer>().as_ref() }.expect("failed to cast tokenizer")
 }
 
+/// Moves `values` to the heap as a C array; an empty vector gives null, never
+/// a dangling address such as 0x4 that would abort the Go runtime.
 fn into_raw_array<T>(values: Vec<T>) -> *mut T {
-    Box::into_raw(values.into_boxed_slice()).cast::<T>()
+    if values.is_empty() {
+        ptr::null_mut()
+    } else {
+        Box::into_raw(values.into_boxed_slice()).cast::<T>()
+    }
 }
 
 /// # Safety
@@ -519,6 +525,26 @@ mod tests {
         let buf = unsafe { encode_with_len(ptr, MelodyStr::ABSENT, &all_options(true)) };
         assert_matches(&buf, &expected);
         free_buffer_with_len(buf);
+        free_tokenizer(ptr);
+    }
+
+    #[test]
+    fn test_empty_results_have_no_dangling_pointers() {
+        let ptr = into_ptr(load());
+        let buf = unsafe { encode_with_len(ptr, input(b""), &all_options(false)) };
+        assert_eq!(buf.len, 0);
+        assert!(buf.ids.is_null());
+        assert!(buf.type_ids.is_null());
+        assert!(buf.tokens.is_null());
+        assert!(buf.special_tokens_mask.is_null());
+        assert!(buf.attention_mask.is_null());
+        assert!(buf.offsets.is_null());
+        free_buffer_with_len(buf);
+
+        let decoded = unsafe { decode_with_len(ptr, ptr::null(), 0, false) };
+        assert_eq!(decoded.len, 0);
+        assert!(decoded.ptr as usize >= 4096, "{:p}", decoded.ptr);
+        unsafe { decoded.free() };
         free_tokenizer(ptr);
     }
 
