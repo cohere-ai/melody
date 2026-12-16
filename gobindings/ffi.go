@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/cohere-ai/melody/gobindings/internal/cstr"
 	"github.com/cohere-ai/melody/gobindings/orderedjson"
 )
 
@@ -671,10 +672,9 @@ type cAllocator struct {
 	ptrs []unsafe.Pointer
 }
 
-// cString is C.CString with NUL bytes replaced by U+2400, since Rust reads C
-// strings only up to the first NUL.
+// cString is C.CString with NUL bytes replaced by cstr.NULReplacement.
 func cString(s string) *C.char {
-	return C.CString(strings.ReplaceAll(s, "\x00", "\u2400"))
+	return C.CString(cstr.ReplaceNUL(s))
 }
 
 func (a *cAllocator) CString(s string) *C.char {
