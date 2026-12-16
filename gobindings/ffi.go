@@ -168,7 +168,7 @@ func (opts *FilterOptions) WithInclusiveStops(stops []string) *FilterOptions {
 	if opts.ptr != nil && len(stops) > 0 {
 		cStops := make([]*C.char, len(stops))
 		for i, stop := range stops {
-			cStops[i] = C.CString(stop)
+			cStops[i] = cString(stop)
 		}
 		C.melody_filter_options_with_inclusive_stops(opts.ptr, (**C.char)(unsafe.Pointer(&cStops[0])), C.size_t(len(stops)))
 
@@ -185,7 +185,7 @@ func (opts *FilterOptions) WithExclusiveStops(stops []string) *FilterOptions {
 	if opts.ptr != nil && len(stops) > 0 {
 		cStops := make([]*C.char, len(stops))
 		for i, stop := range stops {
-			cStops[i] = C.CString(stop)
+			cStops[i] = cString(stop)
 		}
 		C.melody_filter_options_with_exclusive_stops(opts.ptr, (**C.char)(unsafe.Pointer(&cStops[0])), C.size_t(len(stops)))
 
@@ -200,7 +200,7 @@ func (opts *FilterOptions) WithExclusiveStops(stops []string) *FilterOptions {
 // RemoveToken removes a specific token from the output
 func (opts *FilterOptions) RemoveToken(token string) *FilterOptions {
 	if opts.ptr != nil {
-		cToken := C.CString(token)
+		cToken := cString(token)
 		defer C.free(unsafe.Pointer(cToken))
 		C.melody_filter_options_remove_token(opts.ptr, cToken)
 	}
@@ -242,7 +242,7 @@ func (f *cFilter) writeDecoded(decodedToken string) (*AggregatedResult, error) {
 		return nil, nil
 	}
 
-	cToken := C.CString(decodedToken)
+	cToken := cString(decodedToken)
 	defer C.free(unsafe.Pointer(cToken))
 
 	res := C.melody_filter_write_decoded(f.ptr, cToken)
@@ -671,8 +671,14 @@ type cAllocator struct {
 	ptrs []unsafe.Pointer
 }
 
+// cString is C.CString with NUL bytes replaced by U+2400, since Rust reads C
+// strings only up to the first NUL.
+func cString(s string) *C.char {
+	return C.CString(strings.ReplaceAll(s, "\x00", "\u2400"))
+}
+
 func (a *cAllocator) CString(s string) *C.char {
-	p := C.CString(s)
+	p := cString(s)
 	a.ptrs = append(a.ptrs, unsafe.Pointer(p))
 	return p
 }

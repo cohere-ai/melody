@@ -13,6 +13,7 @@ import "C"
 import (
 	"fmt"
 	"io"
+	"strings"
 	"unsafe"
 )
 
@@ -121,7 +122,7 @@ func offsetVecToSlice(arrPtr *C.size_t, tokenLength int) []Offset {
 }
 
 func (t *Tokenizer) Encode(str string, addSpecialTokens bool) ([]uint32, []string) {
-	cStr := C.CString(str)
+	cStr := C.CString(strings.ReplaceAll(str, "\x00", "\u2400"))
 	defer C.free(unsafe.Pointer(cStr))
 	options := encodeOpts{
 		AddSpecialTokens: C.bool(addSpecialTokens),
@@ -187,7 +188,7 @@ func WithReturnOffsets() EncodeOption {
 }
 
 func (t *Tokenizer) EncodeWithOptions(str string, addSpecialTokens bool, opts ...EncodeOption) Encoding {
-	cStr := C.CString(str)
+	cStr := C.CString(strings.ReplaceAll(str, "\x00", "\u2400"))
 	defer C.free(unsafe.Pointer(cStr))
 
 	encOptions := encodeOpts{
