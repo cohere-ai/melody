@@ -18,8 +18,11 @@ func TestEncode_ReplacesNUL(t *testing.T) {
 	require.NoError(t, err)
 	defer tk.Close()
 
-	ids, _ := tk.Encode("foo\x00bar", false)
-	require.Equal(t, "foo\u2400bar", tk.Decode(ids, false))
+	enc := tk.EncodeWithOptions("a\x00b c", false, WithReturnOffsets())
+	// Offsets are byte offsets, so a one-byte replacement keeps them aligned
+	// with the caller's string.
+	require.Equal(t, []Offset{{0, 1}, {1, 2}, {2, 3}, {3, 5}}, enc.Offsets)
+	require.Equal(t, "a\x1ab c", tk.Decode(enc.IDs, false))
 }
 
 // Token 196 is the byte-level token for 0x00.
@@ -31,7 +34,7 @@ func TestDecode_ReplacesNUL(t *testing.T) {
 	foo, _ := tk.Encode("foo", false)
 	bar, _ := tk.Encode("bar", false)
 	ids := append(append(append([]uint32{}, foo...), 196), bar...)
-	require.Equal(t, "foo\u2400bar", tk.Decode(ids, false))
+	require.Equal(t, "foo\x1abar", tk.Decode(ids, false))
 }
 
 func TestFromFile_Missing(t *testing.T) {

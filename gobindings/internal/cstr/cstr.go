@@ -4,9 +4,11 @@ package cstr
 
 import "strings"
 
-// NULReplacement is U+2400 SYMBOL FOR NULL. The tokenizer decode in
-// src/tokenizers.rs uses the same character for NULs in decoded text.
-const NULReplacement = "\u2400"
+// NULReplacement is the ASCII SUB control character. It is one byte, so
+// tokenizer byte offsets still index the caller's string, and tokenizers
+// split it like NUL. The tokenizer decode in src/tokenizers.rs uses the same
+// character for NULs in decoded text.
+const NULReplacement = "\x1a"
 
 // ReplaceNUL replaces NUL bytes with NULReplacement so they are not truncated
 // at the C string boundary.

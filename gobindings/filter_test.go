@@ -214,7 +214,7 @@ func TestFilter_Command4StartInAnswer(t *testing.T) {
 			name:        "NUL bytes are replaced instead of truncating",
 			chunks:      []string{"foo\x00bar", " baz"},
 			options:     []melody.FilterOption{melody.HandleMultiHopCmd4(), melody.StartInAnswer()},
-			wantContent: "foo\u2400bar baz",
+			wantContent: "foo\x1abar baz",
 		},
 	}
 	for _, tt := range tests {
