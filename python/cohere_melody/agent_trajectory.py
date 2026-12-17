@@ -294,6 +294,7 @@ class _TurnConverter:
         content: list[dict[str, Any]] = []
         tool_calls: list[dict[str, Any]] = []
         citations: list[dict[str, Any]] = []
+        cited_text_indices: list[int] = []
         for position, c in enumerate(contents):
             content_type = c["content_type"]
             if content_type == "tool_calls":
@@ -310,7 +311,10 @@ class _TurnConverter:
                 citations += self._citations(c, is_thinking=True)
                 content.append({"type": "thinking", "thinking": c["text"]})
             elif content_type == "text":
-                citations += self._citations(c, is_thinking=False)
+                text_citations = self._citations(c, is_thinking=False)
+                if text_citations:
+                    cited_text_indices.append(len(content))
+                citations += text_citations
                 content.append({"type": "text", "text": c["text"]})
             else:
                 content.append(self._image(c))
@@ -321,14 +325,14 @@ class _TurnConverter:
                 "the templates drop text and images from chatbot turns with "
                 "tool calls"
             )
-        # Melody puts non-thinking citations on the second content when the
-        # first is thinking, or on the only content otherwise.
-        if any(not c["is_thinking"] for c in citations) and len(content) != 1:
-            if not has_thinking or len(content) != 2:
-                raise UnsupportedTrajectoryError(
-                    "grounding spans need the turn's text to be its only "
-                    "non-reasoning content"
-                )
+        # Melody puts all non-thinking citations on the only content, or on
+        # the second content when there are several.
+        cited_index = 0 if len(content) == 1 else 1
+        if any(index != cited_index for index in cited_text_indices):
+            raise UnsupportedTrajectoryError(
+                "grounding spans on text are only rendered on the turn's only "
+                "content or on its second content"
+            )
         return {
             "role": "chatbot",
             "content": content,

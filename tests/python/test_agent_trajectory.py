@@ -408,6 +408,29 @@ class TestRender:
         rendered = render_trajectory_cmd5(data, image_placeholder="<|IMG|>")
         assert "<|USER_TOKEN|><|IMG|><|END_OF_TURN_TOKEN|>" in rendered
 
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            [image(), text("Hello", [span(0, 5, ("c", 0))])],
+            [
+                reasoning("Found it."),
+                text("Hello", [span(0, 5, ("c", 0))]),
+                image(),
+            ],
+            [text("Hi."), text("Hello", [span(0, 5, ("c", 0))])],
+        ],
+    )
+    def test_citations_on_second_of_several_contents(self, answer):
+        data = trajectory(
+            turn("User", text("Hi")),
+            turn("Chatbot", tool_calls(("c", {"query": "x"}))),
+            turn("Tool", tool_results(("c", [{"a": 1}]))),
+            turn("Chatbot", *answer),
+            preamble=structured_preamble(tools=[SEARCH_TOOL]),
+        )
+        rendered = render_trajectory_cmd5(data, image_placeholder="<|IMG|>")
+        assert "<co>Hello</co: 0:[0]><|END_TEXT|>" in rendered
+
     def test_tool_result_dict_with_extra_keys_is_a_document(self):
         data = trajectory(
             turn("User", text("Hi")),
@@ -502,7 +525,24 @@ class TestUnsupported:
                     turn("Chatbot", text("Hello", [span(0, 5, ("c", 0))]), text("!")),
                     preamble=structured_preamble(tools=[SEARCH_TOOL]),
                 ),
-                "grounding spans need the turn's text",
+                "grounding spans on text are only rendered on the turn's only "
+                "content or on its second content",
+            ),
+            (
+                trajectory(
+                    turn("User", text("Hi")),
+                    turn("Chatbot", tool_calls(("c", {}))),
+                    turn("Tool", tool_results(("c", [{"a": 1}]))),
+                    turn(
+                        "Chatbot",
+                        reasoning("Found it."),
+                        text("Hello"),
+                        text("World", [span(0, 5, ("c", 0))]),
+                    ),
+                    preamble=structured_preamble(tools=[SEARCH_TOOL]),
+                ),
+                "grounding spans on text are only rendered on the turn's only "
+                "content or on its second content",
             ),
             (
                 trajectory(
