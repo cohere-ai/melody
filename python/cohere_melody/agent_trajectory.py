@@ -66,13 +66,16 @@ def trajectory_to_render_options(
     trajectory: Any,
     *,
     image_placeholder: ImagePlaceholder | None = None,
+    documents: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Convert an ``AgentTrajectory`` into ``render_cmd4`` / ``render_cmd5`` options.
 
     The result sets ``messages``, ``available_tools``, ``reasoning_type`` and
-    ``grounding``, plus ``dev_instruction`` and ``platform_instruction`` when the
-    preamble has them. Merge in any other render option (``template_id``,
-    ``escaped_special_tokens``, ...) before rendering.
+    ``grounding``, plus ``dev_instruction``, ``platform_instruction`` and
+    ``documents`` when present. Merge in any other render option
+    (``template_id``, ``escaped_special_tokens``, ...) before rendering, but
+    pass top-level documents here rather than merging them in: Melody reserves
+    tool-call index 0 for them, which shifts the indices citations refer to.
 
     Preamble mapping:
 
@@ -90,6 +93,8 @@ def trajectory_to_render_options(
         trajectory: An ``AgentTrajectory`` model, or its JSON-mode dict.
         image_placeholder: Text to render for each image. Required when the
             trajectory contains images.
+        documents: Top-level grounding documents (the ``documents`` render
+            option).
 
     Raises:
         UnsupportedTrajectoryError: The trajectory uses a feature the
@@ -111,12 +116,16 @@ def trajectory_to_render_options(
         reasoning_enabled = react_config["reasoning_effort"] == "ON"
         tools = [_tool_spec(tool) for tool in react_config["tools"]]
 
-    converter = _TurnConverter(image_placeholder, grounding_enabled)
+    converter = _TurnConverter(
+        image_placeholder, grounding_enabled, first_tool_call_index=int(bool(documents))
+    )
     options["messages"] = [
         message
         for index, turn in enumerate(data["turns"])
         for message in converter.convert(turn, index)
     ]
+    if documents:
+        options["documents"] = [dict(document) for document in documents]
     options["available_tools"] = tools
     options["reasoning_type"] = "enabled" if reasoning_enabled else "disabled"
     options["grounding"] = "enabled" if grounding_enabled else "disabled"
@@ -135,7 +144,9 @@ def render_trajectory_cmd4(
     They take precedence over the options derived from the trajectory.
     """
     config = trajectory_to_render_options(
-        trajectory, image_placeholder=image_placeholder
+        trajectory,
+        image_placeholder=image_placeholder,
+        documents=options.pop("documents", None),
     )
     config["use_jinja"] = True
     config.update(options)
@@ -155,7 +166,9 @@ def render_trajectory_cmd5(
     derived from the trajectory.
     """
     config = trajectory_to_render_options(
-        trajectory, image_placeholder=image_placeholder
+        trajectory,
+        image_placeholder=image_placeholder,
+        documents=options.pop("documents", None),
     )
     config.update(options)
     return render_cmd5(config)
@@ -225,10 +238,14 @@ class _TurnConverter:
     """Converts turns in order, numbering tool calls like Melody does."""
 
     def __init__(
-        self, image_placeholder: ImagePlaceholder | None, grounding_enabled: bool
+        self,
+        image_placeholder: ImagePlaceholder | None,
+        grounding_enabled: bool,
+        first_tool_call_index: int,
     ) -> None:
         self._image_placeholder = image_placeholder
         self._grounding_enabled = grounding_enabled
+        self._first_tool_call_index = first_tool_call_index
         self._tool_call_indices: dict[str, int] = {}
 
     def convert(self, turn: Mapping[str, Any], index: int) -> list[dict[str, Any]]:
@@ -244,7 +261,7 @@ class _TurnConverter:
 
     def _tool_call_index(self, tool_call_id: str) -> int:
         return self._tool_call_indices.setdefault(
-            tool_call_id, len(self._tool_call_indices)
+            tool_call_id, self._first_tool_call_index + len(self._tool_call_indices)
         )
 
     def _image(self, image: Mapping[str, Any]) -> dict[str, Any]:

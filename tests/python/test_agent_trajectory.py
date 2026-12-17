@@ -244,6 +244,26 @@ class TestRenderOptions:
             ],
         }
 
+    def test_documents_shift_tool_call_indices(self):
+        documents = [{"title": "Doc"}]
+        options = trajectory_to_render_options(
+            tool_use_trajectory(), documents=documents
+        )
+        assert options["documents"] == documents
+        assert [c["sources"] for c in options["messages"][-1]["citations"]] == [
+            [{"tool_call_index": 2, "tool_result_indices": [1]}],
+            [
+                {"tool_call_index": 1, "tool_result_indices": [0]},
+                {"tool_call_index": 2, "tool_result_indices": [0, 1]},
+            ],
+        ]
+
+    def test_empty_documents_do_not_shift_tool_call_indices(self):
+        data = tool_use_trajectory()
+        assert trajectory_to_render_options(
+            data, documents=[]
+        ) == trajectory_to_render_options(data)
+
     def test_unstructured_preamble_becomes_dev_instruction(self):
         options = trajectory_to_render_options(
             trajectory(turn("User", text("Hi")), preamble={"content": "Be nice."})
@@ -340,6 +360,19 @@ class TestRender:
         assert render_trajectory_cmd5(data, template_id="cmd5-strict") == render_cmd5(
             {**trajectory_to_render_options(data), "template_id": "cmd5-strict"}
         )
+
+    @pytest.mark.parametrize("render", [render_trajectory_cmd4, render_trajectory_cmd5])
+    def test_documents_option_keeps_citations_on_their_tool_calls(self, render):
+        rendered = render(tool_use_trajectory(), documents=[{"title": "Doc"}])
+        assert '"title": "Doc"' in rendered
+        assert "</co: 1:[0],2:[0,1]>" in rendered
+
+    def test_cmd5_documents_option_tool_call_ids(self):
+        rendered = render_trajectory_cmd5(
+            tool_use_trajectory(), documents=[{"title": "Doc"}]
+        )
+        assert '<cofl:tool_call id="1" name="search">' in rendered
+        assert '<cofl:tool_result id="2" is_error="false">' in rendered
 
     def test_cmd4_uses_jinja(self):
         rendered = render_trajectory_cmd4(tool_use_trajectory())
