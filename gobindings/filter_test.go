@@ -210,6 +210,12 @@ func TestFilter_Command4StartInAnswer(t *testing.T) {
 			options:     []melody.FilterOption{melody.HandleMultiHopCmd4(), melody.StartInAnswer()},
 			wantContent: `{"a": 1}`,
 		},
+		{
+			name:        "NUL bytes are replaced instead of truncating",
+			chunks:      []string{"foo\x00bar", " baz"},
+			options:     []melody.FilterOption{melody.HandleMultiHopCmd4(), melody.StartInAnswer()},
+			wantContent: "foo\x1abar baz",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

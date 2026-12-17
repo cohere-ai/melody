@@ -290,7 +290,9 @@ pub unsafe extern "C" fn decode(
 
     let string = tokenizer
         .decode(ids_slice, skip_special_tokens)
-        .expect("failed to decode input");
+        .expect("failed to decode input")
+        // Matches cstr.NULReplacement in the Go bindings.
+        .replace('\0', "\x1a");
     match std::ffi::CString::new(string) {
         Ok(c_string) => c_string.into_raw(),
         Err(_) => ptr::null_mut(),
