@@ -217,6 +217,16 @@ def test_render_template(  # noqa: C901
         # around brackets
         # Ticket to fix in linear: https://linear.app/cohereai/issue/PTS-8620/fix-liquid-template-spacing
         expected = expected.replace('{ "', '{"').replace('" }', '"}')
+        # To improve behavior, the cmd3-v1 jinja template has been updated to open the
+        # response when there are no tools, reasoning is not enabled and the caller
+        # gives no response prefix.
+        if (
+            "cmd3-v1" in template_name
+            and not test_data.get("tools")
+            and not test_data["reasoning"]
+            and not test_data.get("response_prefix")
+        ):
+            expected += "<|START_RESPONSE|>"
         try:
             assert rendered == expected
         except AssertionError as e:

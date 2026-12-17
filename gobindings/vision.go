@@ -70,7 +70,7 @@ func ParseTruncatedVisionGeneration(text string) (*VisionGeneration, error) {
 }
 
 func parseVisionGeneration(text string, truncated bool) (*VisionGeneration, error) {
-	cText := C.CString(text)
+	cText := cString(text)
 	defer C.free(unsafe.Pointer(cText))
 
 	var res *C.CVisionGenerationResponse
