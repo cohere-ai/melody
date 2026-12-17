@@ -95,21 +95,9 @@ func TestTemplating_RenderCMD3_DirCases_Jinja(t *testing.T) {
 			opts.UseJinja = true
 			got, err := RenderCMD3(opts)
 			require.NoError(t, err)
-			require.Equal(t, cmd3V1JinjaExpected(opts, tc.output), got)
+			require.Equal(t, tc.output, got)
 		})
 	}
-}
-
-// cmd3V1JinjaExpected adjusts a liquid fixture for the cmd3-v1 jinja template. To improve
-// behavior, the jinja template has been updated to open the response when there are no
-// tools, reasoning is not enabled and the caller gives no response prefix.
-func cmd3V1JinjaExpected(opts RenderCmd3Options, liquidOutput string) string {
-	reasoningEnabled := opts.ReasoningType != nil && *opts.ReasoningType == ReasoningTypeEnabled
-	hasResponsePrefix := opts.ResponsePrefix != nil && *opts.ResponsePrefix != ""
-	if opts.TemplateJinja != "" || len(opts.AvailableTools) > 0 || reasoningEnabled || hasResponsePrefix {
-		return liquidOutput
-	}
-	return liquidOutput + "<|START_RESPONSE|>"
 }
 
 func TestTemplating_RenderCMD4_DirCases_Jinja(t *testing.T) {
