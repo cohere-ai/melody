@@ -1,0 +1,14 @@
+{% include "reasoning_init.jinja" %}
+{% include "variables.jinja" %}
+{{ bos_token }}
+{% include "macros_tools.jinja" %}
+{% include "macros_content.jinja" %}
+{% include "macros_reasoning.jinja" %}
+{% include "setup.jinja" %}
+{#- Renderer v5.1+reasoningeffort: reasoning_effort_level (datatools' ReActConfig.reasoning_effort_level, a level name or a number in [0, 1]) renders as
+    "Thinking effort: {level}." right after platform_instruction_override, only while reasoning is on. A client whose platform_instruction_override also holds the
+    default preamble must render the clause into it itself, where datatools puts it (between the two), and set reasoning_effort_instruction_rendered. -#}
+{%- set render_reasoning_effort = reasoning and reasoning_effort_level is defined and reasoning_effort_level is not none and not (reasoning_effort_instruction_rendered is defined and reasoning_effort_instruction_rendered) -%}
+
+{% include "platform_turn.jinja" %}
+{% include "messages_loop.jinja" %}{% include "generation_prompt_reasoning.jinja" %}

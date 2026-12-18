@@ -1,0 +1,12 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Name three primary colors."
+    }
+  ],
+  "tools": [],
+  "add_generation_prompt": true,
+  "bos_token": "<BOS_TOKEN>",
+  "reasoning_effort_level": 0.25
+}

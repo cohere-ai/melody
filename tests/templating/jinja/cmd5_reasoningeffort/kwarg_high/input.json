@@ -1,0 +1,21 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Is 1,001 a prime number?"
+    },
+    {
+      "role": "assistant",
+      "content": "No. 1,001 = 7 × 11 × 13.",
+      "reasoning_content": "1,001 = 7 × 143, and 143 = 11 × 13, so 1,001 = 7 × 11 × 13."
+    },
+    {
+      "role": "user",
+      "content": "What about 1,009?"
+    }
+  ],
+  "tools": [],
+  "add_generation_prompt": true,
+  "bos_token": "<BOS_TOKEN>",
+  "reasoning_effort_level": "high"
+}
