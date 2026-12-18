@@ -1929,6 +1929,69 @@ mod tests {
         assert_eq!(result.tool_calls[1].arguments, r#"{"filter": "open"}"#);
     }
 
+    fn assert_generated_tool_call_id(id: &str) {
+        let hex = id
+            .strip_prefix("call_")
+            .unwrap_or_else(|| panic!("id {id:?} lacks the call_ prefix"));
+        assert_eq!(hex.len(), 24, "id {id:?}");
+        assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "id {id:?}");
+    }
+
+    /// Renderer v5.2 (`cmd5.2`) models write tool calls without an `id`, so
+    /// the parser assigns one to each call.
+    #[test]
+    fn test_process_full_text_cmd5_generates_missing_tool_call_ids() {
+        let text = r#"<|START_THINKING|>parallel<|END_THINKING|><cofl:tool_calls><cofl:tool_call name="GetReminders"></cofl:tool_call><cofl:tool_call name="GetTodos"><cofl:value name="filter" type="raw">open</cofl:value></cofl:tool_call></cofl:tool_calls>"#;
+        let result = make_cmd5_filter().process_full_text(text);
+        assert_eq!(result.tool_calls.len(), 2);
+        assert_eq!(result.tool_calls[0].name, "GetReminders");
+        assert_eq!(result.tool_calls[0].arguments, "{}");
+        assert_eq!(result.tool_calls[1].name, "GetTodos");
+        assert_eq!(result.tool_calls[1].arguments, r#"{"filter": "open"}"#);
+        for tc in &result.tool_calls {
+            assert_generated_tool_call_id(&tc.id);
+        }
+        assert_ne!(result.tool_calls[0].id, result.tool_calls[1].id);
+
+        let flat_text = r#"<|START_THINKING|>one<|END_THINKING|><cofl:tool_calls><cofl:tool_call name="GetReminders"></cofl:tool_call></cofl:tool_calls>"#;
+        let result = make_cmd5_strict_filter().process_full_text(flat_text);
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_generated_tool_call_id(&result.tool_calls[0].id);
+    }
+
+    /// A streamed tool call without an `id` gets exactly one generated id,
+    /// sent before its name, however the opening tag is split across chunks.
+    #[test]
+    fn test_write_decoded_cmd5_generates_one_id_per_tool_call() {
+        let text = r#"<|START_THINKING|>parallel<|END_THINKING|><cofl:tool_calls><cofl:tool_call name="GetReminders"></cofl:tool_call><cofl:tool_call name="GetTodos"></cofl:tool_call></cofl:tool_calls>"#;
+        let mut f = make_cmd5_filter();
+        let mut ids: Vec<Vec<String>> = vec![Vec::new(), Vec::new()];
+        let mut named: Vec<bool> = vec![false, false];
+        for c in text.chars() {
+            for tc in f.write_decoded(&c.to_string()).tool_calls {
+                if !tc.id.is_empty() {
+                    assert!(!named[tc.index], "id sent after the name");
+                    ids[tc.index].push(tc.id);
+                }
+                if !tc.name.is_empty() {
+                    named[tc.index] = true;
+                }
+            }
+        }
+        for index_ids in &ids {
+            assert_eq!(index_ids.len(), 1, "ids: {ids:?}");
+            assert_generated_tool_call_id(&index_ids[0]);
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn test_process_full_text_cmd5_keeps_model_written_tool_call_ids() {
+        let text = r#"<|START_THINKING|>one<|END_THINKING|><cofl:tool_calls><cofl:tool_call id="0" name="GetReminders"></cofl:tool_call></cofl:tool_calls>"#;
+        let result = make_cmd5_filter().process_full_text(text);
+        assert_eq!(result.tool_calls[0].id, "0");
+    }
+
     /// Rainbow emoji (U+1F308) is a 4-byte UTF-8 sequence. It must round-trip
     /// through both `string="true"` parameters (where the body is JSON-escaped
     /// per character) and `string="false"` parameters (where the body is

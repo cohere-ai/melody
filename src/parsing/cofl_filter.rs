@@ -28,6 +28,7 @@
 
 use crate::parsing::filter::{FilterImpl, PartialMatchResult, find_partial};
 use crate::parsing::types::{FilterOutput, FilterToolCallDelta, FilterToolParameter};
+use std::fmt::Write;
 
 /// Opening sentinel for a tool-call tag.  Includes the trailing space so we
 /// do not accidentally match the outer `<cofl:tool_calls>` wrapper, which is
@@ -95,6 +96,23 @@ pub(crate) fn extract_attr<'a>(tag_inner: &'a str, key: &str) -> Option<&'a str>
     let rest = &tag_inner[value_start..];
     let end = rest.find('"')?;
     Some(&rest[..end])
+}
+
+/// Read the `id` attribute of a `<cofl:tool_call>` tag, or generate a
+/// `call_<24 hex>` id (the format vLLM assigns) when the model wrote none, as
+/// renderer v5.2 (`cmd5.2`) models do.
+pub(crate) fn tool_call_id_or_generate(tag_inner: &str) -> String {
+    extract_attr(tag_inner, "id")
+        .map(decode_xml_entities)
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| {
+            let mut bytes = [0u8; 12];
+            getrandom::fill(&mut bytes).expect("OS random number source is unavailable");
+            bytes.iter().fold(String::from("call_"), |mut id, b| {
+                let _ = write!(id, "{b:02x}");
+                id
+            })
+        })
 }
 
 /// Decode XML entities in a complete string (attribute values and flushed
@@ -206,15 +224,14 @@ impl FilterImpl {
         let close_pos = after_open + close_rel;
         let attrs = &s[after_open..close_pos];
 
-        let id = extract_attr(attrs, "id").map_or_else(String::default, decode_xml_entities);
         let name = extract_attr(attrs, "name").map_or_else(String::default, decode_xml_entities);
 
         let mut out = Vec::new();
-        if self.stream_tool_actions && !id.is_empty() {
+        if self.stream_tool_actions {
             out.push(FilterOutput {
                 tool_call_delta: Some(FilterToolCallDelta {
                     index: self.cofl_action_metadata.cur_tool_call_index,
-                    id,
+                    id: tool_call_id_or_generate(attrs),
                     ..Default::default()
                 }),
                 ..Default::default()
