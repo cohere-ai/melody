@@ -170,6 +170,31 @@ func TestFilter_Command3(t *testing.T) {
 	}
 }
 
+func TestFilter_Cmd5NoCallIDs(t *testing.T) {
+	t.Parallel()
+
+	f := melody.NewFilter(
+		melody.HandleCmd5NoCallIDs(),
+		melody.WithToolNames([]string{"wareki.convert"}),
+	)
+	require.NotNil(t, f)
+
+	text := `<|START_THINKING|>one<|END_THINKING|><cofl:tool_calls>` +
+		`<cofl:tool_call id="7" name="wareki_convert"></cofl:tool_call></cofl:tool_calls>`
+	var id, name string
+	for _, c := range text {
+		r, err := f.WriteDecoded(string(c))
+		require.NoError(t, err)
+		for _, tc := range r.ToolCalls {
+			id += tc.ID
+			name += tc.Name
+		}
+	}
+
+	require.Regexp(t, `^call_[0-9a-f]{24}$`, id)
+	require.Equal(t, "wareki.convert", name)
+}
+
 func TestFilter_Command4StartInAnswer(t *testing.T) {
 	t.Parallel()
 

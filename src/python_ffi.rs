@@ -96,6 +96,22 @@ impl PyFilterOptions {
         }
     }
 
+    /// Configure for the `cmd5-no-call-ids` template (renderer v5.2): like
+    /// `cmd5`, but every tool call gets a generated id, even if the model wrote one.
+    fn cmd5_no_call_ids(&self) -> Self {
+        PyFilterOptions {
+            inner: self.inner.clone().cmd5_no_call_ids(),
+        }
+    }
+
+    /// Set the request's tool names, so `cmd5_no_call_ids` reports sanitized
+    /// names (`wareki_convert`) as the request's names (`wareki.convert`).
+    fn with_tool_names(&self, tool_names: Vec<String>) -> Self {
+        PyFilterOptions {
+            inner: self.inner.clone().with_tool_names(tool_names),
+        }
+    }
+
     /// Configure for RAG format.
     fn rag(&self) -> Self {
         PyFilterOptions {

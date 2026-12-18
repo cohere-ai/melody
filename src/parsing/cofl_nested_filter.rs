@@ -15,7 +15,6 @@
 
 use crate::parsing::cofl_filter::{
     decode_xml_entities, extract_attr, json_escape_string_content, split_xml_entity_holdback,
-    tool_call_id_or_generate,
 };
 use crate::parsing::filter::{FilterImpl, PartialMatchResult};
 use crate::parsing::types::{FilterOutput, FilterToolCallDelta, FilterToolParameter};
@@ -163,14 +162,14 @@ impl FilterImpl {
         let full = caps.get(0).expect("full match");
         let attrs = caps.get(1).map_or("", |m| m.as_str());
 
-        let name = extract_attr(attrs, "name").map_or_else(String::default, decode_xml_entities);
+        let (id, name) = self.cofl_tool_call_id_and_name(attrs);
 
         let mut out = Vec::new();
         if self.stream_tool_actions {
             out.push(FilterOutput {
                 tool_call_delta: Some(FilterToolCallDelta {
                     index: self.cofl_nested_action_metadata.cur_tool_call_index,
-                    id: tool_call_id_or_generate(attrs),
+                    id,
                     ..Default::default()
                 }),
                 ..Default::default()

@@ -4,7 +4,7 @@
 //! and extracts structured information, as well as aggregation functions for efficient interop.
 
 use crate::parsing::action_filter::FilterAction;
-use crate::parsing::cofl_filter::FilterCoflAction;
+use crate::parsing::cofl_filter::{FilterCoflAction, sanitized_tool_name_map};
 use crate::parsing::cofl_nested_filter;
 use crate::parsing::options::FilterOptions;
 use crate::parsing::types::{
@@ -216,6 +216,11 @@ pub struct FilterImpl {
     pub(crate) cofl_decode_xml_text: bool,
     /// Parse cofl tool parameters as nested `<cofl:value>` nodes (default cmd5).
     pub(crate) cofl_nested_xml: bool,
+    /// Renderer v5.2 (`cmd5-no-call-ids`): ignore any id the model writes on a
+    /// cofl tool call and generate one instead.
+    pub(crate) cofl_ignore_model_tool_call_ids: bool,
+    /// Sanitized tool name to the request's tool name, for renderer v5.2.
+    pub(crate) cofl_tool_names: HashMap<String, String>,
 
     // Chunking configuration
     pub(crate) chunk_size: usize,
@@ -292,6 +297,8 @@ impl FilterImpl {
             cofl_tool_action: false,
             cofl_decode_xml_text: true,
             cofl_nested_xml: false,
+            cofl_ignore_model_tool_call_ids: false,
+            cofl_tool_names: HashMap::new(),
             chunk_size: 1,
             num_tokens_in_chunk: 0,
             buf: Vec::new(),
@@ -314,6 +321,10 @@ impl FilterImpl {
         self.cofl_tool_action = options.cofl_tool_action;
         self.cofl_decode_xml_text = options.cofl_decode_xml_text;
         self.cofl_nested_xml = options.cofl_nested_xml;
+        self.cofl_ignore_model_tool_call_ids = options.cofl_no_call_ids;
+        if options.cofl_no_call_ids {
+            self.cofl_tool_names = sanitized_tool_name_map(&options.tool_names);
+        }
         self.default_mode = options.default_mode;
         self.mode = options.default_mode;
         self.flush_after_token = options.flush_after_token;
@@ -1990,6 +2001,64 @@ mod tests {
         let text = r#"<|START_THINKING|>one<|END_THINKING|><cofl:tool_calls><cofl:tool_call id="0" name="GetReminders"></cofl:tool_call></cofl:tool_calls>"#;
         let result = make_cmd5_filter().process_full_text(text);
         assert_eq!(result.tool_calls[0].id, "0");
+    }
+
+    fn make_cmd5_no_call_ids_filter(tool_names: &[&str]) -> FilterImpl {
+        new_filter(
+            FilterOptions::default()
+                .cmd5_no_call_ids()
+                .with_tool_names(tool_names.iter().map(ToString::to_string).collect()),
+        )
+    }
+
+    /// Renderer v5.2 assigns every id itself, even when the model writes one.
+    #[test]
+    fn test_process_full_text_cmd5_no_call_ids_ignores_model_written_ids() {
+        let text = r#"<|START_THINKING|>two<|END_THINKING|><cofl:tool_calls><cofl:tool_call id="7" name="GetReminders"></cofl:tool_call><cofl:tool_call id="7" name="GetTodos"></cofl:tool_call></cofl:tool_calls>"#;
+        let result = make_cmd5_no_call_ids_filter(&[]).process_full_text(text);
+        assert_eq!(result.tool_calls.len(), 2);
+        for tc in &result.tool_calls {
+            assert_generated_tool_call_id(&tc.id);
+        }
+        assert_ne!(result.tool_calls[0].id, result.tool_calls[1].id);
+    }
+
+    /// Sanitized names map back to the request's names, for both the nested and
+    /// flat parsers. An exact request name, or one no request name sanitizes to,
+    /// is kept as written.
+    #[test]
+    fn test_process_full_text_cmd5_no_call_ids_maps_sanitized_tool_names() {
+        let text = r#"<|START_THINKING|>three<|END_THINKING|><cofl:tool_calls><cofl:tool_call name="wareki_convert"></cofl:tool_call><cofl:tool_call name="todos_list"></cofl:tool_call><cofl:tool_call name="legacy_lookup"></cofl:tool_call></cofl:tool_calls>"#;
+        let tool_names = ["wareki.convert", "todos.list", "todos_list"];
+        let flat = new_filter(
+            FilterOptions::default()
+                .cmd5_no_call_ids()
+                .cofl_nested_xml(false)
+                .with_tool_names(tool_names.iter().map(ToString::to_string).collect()),
+        );
+        for mut f in [make_cmd5_no_call_ids_filter(&tool_names), flat] {
+            let names: Vec<String> = f
+                .process_full_text(text)
+                .tool_calls
+                .into_iter()
+                .map(|tc| tc.name)
+                .collect();
+            assert_eq!(names, ["wareki.convert", "todos_list", "legacy_lookup"]);
+        }
+    }
+
+    /// Plain cmd5 (renderer v5.1) keeps names as written even with tool names set.
+    #[test]
+    fn test_process_full_text_cmd5_does_not_map_tool_names() {
+        let text = r#"<|START_THINKING|>one<|END_THINKING|><cofl:tool_calls><cofl:tool_call id="0" name="wareki_convert"></cofl:tool_call></cofl:tool_calls>"#;
+        let mut f = new_filter(
+            FilterOptions::default()
+                .with_tool_names(vec!["wareki.convert".to_string()])
+                .cmd5(),
+        );
+        let result = f.process_full_text(text);
+        assert_eq!(result.tool_calls[0].id, "0");
+        assert_eq!(result.tool_calls[0].name, "wareki_convert");
     }
 
     /// Rainbow emoji (U+1F308) is a 4-byte UTF-8 sequence. It must round-trip

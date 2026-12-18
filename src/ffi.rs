@@ -496,6 +496,43 @@ pub unsafe extern "C" fn melody_filter_options_stream_processed_params(
     }
 }
 
+/// Configures for the `cmd5-no-call-ids` template (renderer v5.2)
+///
+/// # Safety
+/// `options` must be a valid pointer returned from `melody_filter_options_new`
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_options_cmd5_no_call_ids(options: *mut CFilterOptions) {
+    if !options.is_null() {
+        unsafe {
+            let opts = &mut *(options.cast::<FilterOptions>());
+            *opts = std::mem::take(opts).cmd5_no_call_ids();
+        }
+    }
+}
+
+/// Sets the request's tool names, used to map sanitized tool names back
+///
+/// # Safety
+/// `options` must be a valid pointer returned from `melody_filter_options_new`
+/// `tool_names` must be valid null-terminated C strings
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn melody_filter_options_with_tool_names(
+    options: *mut CFilterOptions,
+    tool_names: *const *const c_char,
+    tool_names_len: usize,
+) {
+    if !options.is_null() && !tool_names.is_null() {
+        unsafe {
+            let opts = &mut *(options.cast::<FilterOptions>());
+            let names: Vec<String> = slice::from_raw_parts(tool_names, tool_names_len)
+                .iter()
+                .map(|&s| CStr::from_ptr(s).to_string_lossy().into_owned())
+                .collect();
+            *opts = std::mem::take(opts).with_tool_names(names);
+        }
+    }
+}
+
 /// Enable or disable XML entity decoding for cofl parameter bodies.
 ///
 /// # Safety

@@ -28,6 +28,7 @@
 
 use crate::parsing::filter::{FilterImpl, PartialMatchResult, find_partial};
 use crate::parsing::types::{FilterOutput, FilterToolCallDelta, FilterToolParameter};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// Opening sentinel for a tool-call tag.  Includes the trailing space so we
@@ -98,21 +99,57 @@ pub(crate) fn extract_attr<'a>(tag_inner: &'a str, key: &str) -> Option<&'a str>
     Some(&rest[..end])
 }
 
-/// Read the `id` attribute of a `<cofl:tool_call>` tag, or generate a
-/// `call_<24 hex>` id (the format vLLM assigns) when the model wrote none, as
-/// renderer v5.2 (`cmd5-no-call-ids`) models do.
-pub(crate) fn tool_call_id_or_generate(tag_inner: &str) -> String {
-    extract_attr(tag_inner, "id")
-        .map(decode_xml_entities)
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| {
-            let mut bytes = [0u8; 12];
-            getrandom::fill(&mut bytes).expect("OS random number source is unavailable");
-            bytes.iter().fold(String::from("call_"), |mut id, b| {
-                let _ = write!(id, "{b:02x}");
-                id
-            })
-        })
+/// Generate a `call_<24 hex>` tool call id, the format vLLM assigns.
+fn generate_tool_call_id() -> String {
+    let mut bytes = [0u8; 12];
+    getrandom::fill(&mut bytes).expect("OS random number source is unavailable");
+    bytes.iter().fold(String::from("call_"), |mut id, b| {
+        let _ = write!(id, "{b:02x}");
+        id
+    })
+}
+
+/// Rewrites renderer v5.2 applies to declared tool names, in order. Must match
+/// `tool_name_replacements` in the `cmd5-no-call-ids` template.
+const TOOL_NAME_REPLACEMENTS: &[(&str, &str)] = &[(".", "_")];
+
+fn sanitize_tool_name(name: &str) -> String {
+    TOOL_NAME_REPLACEMENTS
+        .iter()
+        .fold(name.to_string(), |name, (old, new)| name.replace(old, new))
+}
+
+/// Map each sanitized tool name back to the request's name. Only names that
+/// change under sanitization are stored, and a sanitized name that is itself a
+/// request tool name is left alone, so an exact match always wins.
+pub(crate) fn sanitized_tool_name_map(tool_names: &[String]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for name in tool_names {
+        let sanitized = sanitize_tool_name(name);
+        if sanitized != *name && !tool_names.contains(&sanitized) {
+            map.entry(sanitized).or_insert_with(|| name.clone());
+        }
+    }
+    map
+}
+
+impl FilterImpl {
+    /// The id and name to report for a `<cofl:tool_call>` tag.
+    ///
+    /// The model's id is kept unless the filter ignores model ids (renderer
+    /// v5.2); a missing or ignored id is generated. Sanitized names are mapped
+    /// back to the request's names; other names are reported as written.
+    pub(crate) fn cofl_tool_call_id_and_name(&self, tag_inner: &str) -> (String, String) {
+        let id = extract_attr(tag_inner, "id")
+            .filter(|_| !self.cofl_ignore_model_tool_call_ids)
+            .map(decode_xml_entities)
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(generate_tool_call_id);
+        let name =
+            extract_attr(tag_inner, "name").map_or_else(String::default, decode_xml_entities);
+        let name = self.cofl_tool_names.get(&name).cloned().unwrap_or(name);
+        (id, name)
+    }
 }
 
 /// Decode XML entities in a complete string (attribute values and flushed
@@ -224,14 +261,14 @@ impl FilterImpl {
         let close_pos = after_open + close_rel;
         let attrs = &s[after_open..close_pos];
 
-        let name = extract_attr(attrs, "name").map_or_else(String::default, decode_xml_entities);
+        let (id, name) = self.cofl_tool_call_id_and_name(attrs);
 
         let mut out = Vec::new();
         if self.stream_tool_actions {
             out.push(FilterOutput {
                 tool_call_delta: Some(FilterToolCallDelta {
                     index: self.cofl_action_metadata.cur_tool_call_index,
-                    id: tool_call_id_or_generate(attrs),
+                    id,
                     ..Default::default()
                 }),
                 ..Default::default()
