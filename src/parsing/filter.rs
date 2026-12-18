@@ -1937,7 +1937,7 @@ mod tests {
         assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "id {id:?}");
     }
 
-    /// Renderer v5.2 (`cmd5.2`) models write tool calls without an `id`, so
+    /// Renderer v5.2 (`cmd5-no-call-ids`) models write tool calls without an `id`, so
     /// the parser assigns one to each call.
     #[test]
     fn test_process_full_text_cmd5_generates_missing_tool_call_ids() {

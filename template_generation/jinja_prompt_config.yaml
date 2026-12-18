@@ -157,8 +157,8 @@ cmd5-strict:
     generation_prompt_reasoning.jinja:
       path: cmd4/shared/generation_prompt_reasoning.jinja
 
-cmd5.2:
-  path: cmd5/cmd5.2.jinja
+cmd5-no-call-ids:
+  path: cmd5/cmd5-no-call-ids.jinja
   includes:
     reasoning_init.jinja:
       path: cmd4/shared/reasoning_init.jinja

@@ -100,7 +100,7 @@ pub(crate) fn extract_attr<'a>(tag_inner: &'a str, key: &str) -> Option<&'a str>
 
 /// Read the `id` attribute of a `<cofl:tool_call>` tag, or generate a
 /// `call_<24 hex>` id (the format vLLM assigns) when the model wrote none, as
-/// renderer v5.2 (`cmd5.2`) models do.
+/// renderer v5.2 (`cmd5-no-call-ids`) models do.
 pub(crate) fn tool_call_id_or_generate(tag_inner: &str) -> String {
     extract_attr(tag_inner, "id")
         .map(decode_xml_entities)

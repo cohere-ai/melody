@@ -144,7 +144,8 @@ static CMD5_NO_ESCAPE_JINJA_TEMPLATE: &str =
     include_str!("../../gen/templates/jinja/cmd5-no-escape.jinja");
 static CMD5_STRICT_JINJA_TEMPLATE: &str =
     include_str!("../../gen/templates/jinja/cmd5-strict.jinja");
-static CMD5_2_JINJA_TEMPLATE: &str = include_str!("../../gen/templates/jinja/cmd5.2.jinja");
+static CMD5_NO_CALL_IDS_JINJA_TEMPLATE: &str =
+    include_str!("../../gen/templates/jinja/cmd5-no-call-ids.jinja");
 impl Default for RenderCmd4Options<'_> {
     fn default() -> Self {
         Self {
@@ -242,7 +243,7 @@ enum CMD5JinjaTemplates {
     CMD5,
     CMD5NoEscape,
     CMD5Strict,
-    CMD5Dot2,
+    CMD5NoCallIds,
 }
 
 impl CMD5JinjaTemplates {
@@ -251,7 +252,7 @@ impl CMD5JinjaTemplates {
             CMD5JinjaTemplates::CMD5 => CMD5_JINJA_TEMPLATE,
             CMD5JinjaTemplates::CMD5NoEscape => CMD5_NO_ESCAPE_JINJA_TEMPLATE,
             CMD5JinjaTemplates::CMD5Strict => CMD5_STRICT_JINJA_TEMPLATE,
-            CMD5JinjaTemplates::CMD5Dot2 => CMD5_2_JINJA_TEMPLATE,
+            CMD5JinjaTemplates::CMD5NoCallIds => CMD5_NO_CALL_IDS_JINJA_TEMPLATE,
         }
     }
 }
@@ -264,7 +265,7 @@ impl FromStr for CMD5JinjaTemplates {
             "cmd5" => Ok(Self::CMD5),
             "cmd5-no-escape" => Ok(Self::CMD5NoEscape),
             "cmd5-strict" => Ok(Self::CMD5Strict),
-            "cmd5.2" => Ok(Self::CMD5Dot2),
+            "cmd5-no-call-ids" => Ok(Self::CMD5NoCallIds),
             _ => Err(MelodyError::TemplateValidation(format!(
                 "unknown template id: {o}"
             ))),
@@ -868,19 +869,19 @@ mod tests {
     }
 
     #[test]
-    fn test_render_cmd5_2_jinja_from_dir() {
+    fn test_render_cmd5_no_call_ids_jinja_from_dir() {
         let mut ran_any = false;
-        for (test_name, input_json, expected, _) in read_test_cases("jinja/cmd5_2") {
-            println!("Running cmd5.2 jinja test case: {test_name}");
+        for (test_name, input_json, expected, _) in read_test_cases("jinja/cmd5_no_call_ids") {
+            println!("Running cmd5-no-call-ids jinja test case: {test_name}");
             let mut opts = deserialize::<_, RenderCmd5Options>(&input_json).unwrap();
-            opts.template_id = Some("cmd5.2".to_string());
+            opts.template_id = Some("cmd5-no-call-ids".to_string());
             let rendered = render_cmd5(&opts).unwrap();
             assert_eq!(expected, rendered, "Failed test: {}", test_name);
             ran_any = true;
         }
         assert!(
             ran_any,
-            "no cmd5.2 jinja test fixtures were found in tests/templating/jinja/cmd5_2"
+            "no cmd5-no-call-ids jinja test fixtures were found in tests/templating/jinja/cmd5_no_call_ids"
         );
     }
 
@@ -1058,19 +1059,19 @@ mod tests {
         }
     }
 
-    /// Helper test that rewrites every `output.txt` under `tests/templating/jinja/cmd5_2`
-    /// from the current cmd5.2 template output.
+    /// Helper test that rewrites every `output.txt` under `tests/templating/jinja/cmd5_no_call_ids`
+    /// from the current cmd5-no-call-ids template output.
     #[test]
     #[ignore = "fixture regenerator; run on demand via `--ignored`"]
-    fn regenerate_cmd5_2_jinja_fixtures() {
-        let cases = read_test_cases("jinja/cmd5_2");
+    fn regenerate_cmd5_no_call_ids_jinja_fixtures() {
+        let cases = read_test_cases("jinja/cmd5_no_call_ids");
         assert!(
             !cases.is_empty(),
-            "no cmd5.2 jinja input fixtures were found in tests/templating/jinja/cmd5_2"
+            "no cmd5-no-call-ids jinja input fixtures were found in tests/templating/jinja/cmd5_no_call_ids"
         );
         for (test_name, input_json, _, output_path) in cases {
             let mut opts = deserialize::<_, RenderCmd5Options>(&input_json).unwrap();
-            opts.template_id = Some("cmd5.2".to_string());
+            opts.template_id = Some("cmd5-no-call-ids".to_string());
             let rendered = render_cmd5(&opts).unwrap();
             let bytes_written = rendered.len();
             fs::write(&output_path, &rendered)

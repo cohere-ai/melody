@@ -1,9 +1,10 @@
-"""Render cmd5.2 (renderer v5.2) like OpenAI-compatible servers (vLLM, transformers).
+"""Render cmd5-no-call-ids like OpenAI-compatible servers (vLLM, transformers).
 
-The model writes no tool call ids in v5.2; the serving stack assigns them after parsing.
+cmd5-no-call-ids is renderer v5.2: the model writes no tool call ids, and the serving
+stack assigns them after parsing.
 Tool results and citations show the ids the client sent, verbatim.
 
-datatools_v5_2_prompts.json holds prompts rendered by the Datatools v5.2 renderer, in
+datatools_prompts.json holds prompts rendered by the Datatools v5.2 renderer, in
 the chat message format of vLLM's Rust frontend (as in cohere-ai/vllm-cohere#1442).
 The template must reproduce them byte for byte.
 """
@@ -16,8 +17,8 @@ import pytest
 from test_jinja import Engine, render_template
 
 TEMPLATE_DIR = "templates/jinja"
-TEMPLATE_NAME = "cmd5.2.jinja"
-DATATOOLS_FIXTURES = "../cmd5_2/datatools_v5_2_prompts.json"
+TEMPLATE_NAME = "cmd5-no-call-ids.jinja"
+DATATOOLS_FIXTURES = "../cmd5_no_call_ids/datatools_prompts.json"
 
 with open(DATATOOLS_FIXTURES) as f:
     DATATOOLS_CASES = json.load(f)
@@ -90,7 +91,7 @@ def tool(name: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize("case", DATATOOLS_CASES, ids=lambda case: case["name"])
 @pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
-def test_matches_datatools_v5_2(case: dict[str, Any], engine: Engine) -> None:
+def test_matches_datatools(case: dict[str, Any], engine: Engine) -> None:
     rendered = render(
         engine,
         messages=[to_openai_message(m) for m in case["messages"]],
