@@ -8,6 +8,33 @@
 {%- set has_developer_instruction = developer_instruction or developer_instruction == "" %}
 {%- set render_developer_instruction = true if developer_instruction else false %}
 {%- set convert_first_system_msg = convert_first_system_msg | default(true) -%}
+{#- tool_name_replacements: rewrites applied in order to tool names in the tool list and in calls to
+    declared tools, so the model only sees names the serving platform accepts. -#}
+{%- set tool_name_replacements = tool_name_replacements | default({}) -%}
+{%- set declared_tool_names = namespace(value=[]) -%}
+{%- for tool in tools or [] -%}
+{%- set declared_tool_names.value = declared_tool_names.value + [tool['function']['name']] -%}
+{%- endfor -%}
+{%- macro sanitize_tool_name(name) -%}
+{%- set sanitized = namespace(value=name) -%}
+{%- if name is string and name in declared_tool_names.value -%}
+{%- for old, new in tool_name_replacements|items -%}
+{%- set sanitized.value = sanitized.value|replace(old, new) -%}
+{%- endfor -%}
+{%- endif -%}
+{{ sanitized.value }}
+{%- endmacro -%}
+{%- if tool_name_replacements -%}
+{%- for name in declared_tool_names.value -%}
+{%- set earlier_names = declared_tool_names.value[:loop.index0] -%}
+{%- set sanitized = sanitize_tool_name(name) -%}
+{%- for other in earlier_names -%}
+{%- if other != name and sanitize_tool_name(other) == sanitized -%}
+{{- raise_exception("Tool names '" ~ other ~ "' and '" ~ name ~ "' both become '" ~ sanitized ~ "' after sanitization.") -}}
+{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- endif -%}
 {%- set skip_thinking = skip_thinking | default(false) -%}
 {{ bos_token }}
 {#- Melody pre-escapes tool names and descriptions for cmd4, so they are inserted between quotes as is. -#}
@@ -159,7 +186,7 @@
 {%- if rendered_platform_turn_chunk %}
 
 {% endif -%}
-Reasoning effort: {{ reasoning_effort | lower }}.
+{{ reasoning_effort_label | default("Reasoning effort") }}: {{ reasoning_effort | lower }}.
 {% set rendered_platform_turn_chunk = true %}
 {%- endif %}
 
@@ -187,7 +214,7 @@ Note that both your responses and reflections can be grounded. Grounding means y
     {% endif %}
 {%- endif %}
 {%- for tool in tools %}
-    {"name": {{ tool_spec_string(tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
+    {"name": {{ tool_spec_string(sanitize_tool_name(tool['function']['name']) if tool['function']['name'] is string else tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
     {%- if not loop.last %},{% endif %}
 
 {% endfor %}

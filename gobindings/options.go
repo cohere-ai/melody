@@ -8,6 +8,8 @@ type filterConfig struct {
 	multiHopCmd3            bool
 	multiHopCmd4            bool
 	multiHopCmd5            bool
+	cmd5NoCallIDs           bool
+	toolNames               []string
 	startInAnswer           bool
 	rag                     bool
 	searchQuery             bool
@@ -37,6 +39,12 @@ func (cfg *filterConfig) apply(opts *FilterOptions) {
 	}
 	if cfg.multiHopCmd5 {
 		opts.Cmd5()
+	}
+	if cfg.cmd5NoCallIDs {
+		opts.Cmd5NoCallIDs()
+	}
+	if len(cfg.toolNames) > 0 {
+		opts.WithToolNames(cfg.toolNames)
 	}
 	// must come after the format presets, which reset the default mode
 	if cfg.startInAnswer {
@@ -114,6 +122,23 @@ func HandleMultiHopCmd4() FilterOption {
 func HandleMultiHopCmd5() FilterOption {
 	return func(cfg *filterConfig) {
 		cfg.multiHopCmd5 = true
+	}
+}
+
+// HandleCmd5NoCallIDs configures the filter for the cmd5-no-call-ids template
+// (renderer v5.2): like HandleMultiHopCmd5, but every tool call gets a
+// generated id, even if the model wrote one.
+func HandleCmd5NoCallIDs() FilterOption {
+	return func(cfg *filterConfig) {
+		cfg.cmd5NoCallIDs = true
+	}
+}
+
+// WithToolNames sets the request's tool names, so HandleCmd5NoCallIDs reports
+// sanitized names (wareki_convert) as the request's names (wareki.convert).
+func WithToolNames(toolNames []string) FilterOption {
+	return func(cfg *filterConfig) {
+		cfg.toolNames = toolNames
 	}
 }
 

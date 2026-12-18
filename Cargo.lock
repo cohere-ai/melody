@@ -966,6 +966,7 @@ version = "0.16.3"
 dependencies = [
  "divan",
  "env_logger",
+ "getrandom 0.3.4",
  "libc",
  "liquid",
  "log",

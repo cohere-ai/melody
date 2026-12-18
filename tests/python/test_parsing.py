@@ -1,5 +1,7 @@
 """Tests for the parsing functionality (PyFilter)."""
 
+import re
+
 import pytest
 
 from cohere_melody import (
@@ -176,6 +178,23 @@ class TestPyFilterOptions:
         assert result.tool_calls[0].id == "call_0"
         assert result.tool_calls[0].name == "web_search"
         assert result.tool_calls[0].arguments == '{"query": "test"}'
+
+    def test_cmd5_no_call_ids_option(self):
+        """cmd5_no_call_ids() generates every tool call id and, with
+        with_tool_names(), maps sanitized names back to the request's names."""
+        opts = PyFilterOptions().cmd5_no_call_ids().with_tool_names(["wareki.convert"])
+        f = PyFilter(opts)
+        text = (
+            "<|START_THINKING|>Convert.<|END_THINKING|>"
+            '<cofl:tool_calls><cofl:tool_call id="7" name="wareki_convert">'
+            '<cofl:value name="year" type="json">2026</cofl:value>'
+            "</cofl:tool_call></cofl:tool_calls>"
+        )
+        result = f.process_full_text(text)
+        assert len(result.tool_calls) == 1
+        assert re.fullmatch(r"call_[0-9a-f]{24}", result.tool_calls[0].id)
+        assert result.tool_calls[0].name == "wareki.convert"
+        assert result.tool_calls[0].arguments == '{"year": 2026}'
 
     def test_cmd5_static_factory(self):
         """Test PyFilter.cmd5() factory parses nested cofl tool calls."""

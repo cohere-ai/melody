@@ -259,6 +259,8 @@ extern void melody_filter_options_free(CFilterOptions* options);
 extern void melody_filter_options_cmd3(CFilterOptions* options);
 extern void melody_filter_options_cmd4(CFilterOptions* options);
 extern void melody_filter_options_cmd5(CFilterOptions* options);
+extern void melody_filter_options_cmd5_no_call_ids(CFilterOptions* options);
+extern void melody_filter_options_with_tool_names(CFilterOptions* options, const char** tool_names, size_t tool_names_len);
 extern void melody_filter_options_start_in_answer(CFilterOptions* options);
 extern void melody_filter_options_handle_rag(CFilterOptions* options);
 extern void melody_filter_options_handle_search_query(CFilterOptions* options);

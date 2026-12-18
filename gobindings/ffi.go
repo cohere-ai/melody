@@ -63,6 +63,33 @@ func (opts *FilterOptions) Cmd5() *FilterOptions {
 	return opts
 }
 
+// Cmd5NoCallIDs configures options for the cmd5-no-call-ids template (renderer
+// v5.2): like Cmd5, but every tool call gets a generated id, even if the model
+// wrote one.
+func (opts *FilterOptions) Cmd5NoCallIDs() *FilterOptions {
+	if opts.ptr != nil {
+		C.melody_filter_options_cmd5_no_call_ids(opts.ptr)
+	}
+	return opts
+}
+
+// WithToolNames sets the request's tool names, so Cmd5NoCallIDs reports
+// sanitized names (wareki_convert) as the request's names (wareki.convert).
+func (opts *FilterOptions) WithToolNames(toolNames []string) *FilterOptions {
+	if opts.ptr != nil && len(toolNames) > 0 {
+		cNames := make([]*C.char, len(toolNames))
+		for i, name := range toolNames {
+			cNames[i] = cString(name)
+		}
+		C.melody_filter_options_with_tool_names(opts.ptr, (**C.char)(unsafe.Pointer(&cNames[0])), C.size_t(len(toolNames)))
+
+		for _, cName := range cNames {
+			C.free(unsafe.Pointer(cName))
+		}
+	}
+	return opts
+}
+
 // StartInAnswer starts parsing in answer (content) mode instead of the
 // preset's default. Must be called after Cmd4/Cmd5, which reset the default mode.
 func (opts *FilterOptions) StartInAnswer() *FilterOptions {

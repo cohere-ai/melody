@@ -53,6 +53,12 @@ pub struct FilterOptions {
     /// Enabled by [`FilterOptions::cmd5`]; disable with
     /// [`FilterOptions::cofl_nested_xml`]`(false)` for flat formats.
     pub(crate) cofl_nested_xml: bool,
+    /// Renderer v5.2 (`cmd5-no-call-ids`) parsing. Set by
+    /// [`FilterOptions::cmd5_no_call_ids`].
+    pub(crate) cofl_no_call_ids: bool,
+    /// The request's tool names, used to map sanitized names back. Set by
+    /// [`FilterOptions::with_tool_names`].
+    pub(crate) tool_names: Vec<String>,
     /// Token after which any bytes still held back at the end of a
     /// `write_decoded` call are flushed verbatim.
     pub(crate) flush_after_token: Option<String>,
@@ -81,6 +87,8 @@ impl Default for FilterOptions {
             cofl_tool_action: false,
             cofl_decode_xml_text: true,
             cofl_nested_xml: false,
+            cofl_no_call_ids: false,
+            tool_names: Vec::new(),
             flush_after_token: None,
             document_ids: Vec::new(),
         }
@@ -117,6 +125,7 @@ impl FilterOptions {
         self.cofl_tool_action = false;
         self.cofl_decode_xml_text = true;
         self.cofl_nested_xml = false;
+        self.cofl_no_call_ids = false;
         self.special_token_map.remove("<cofl:tool_calls>");
         self.special_token_map.remove("</cofl:tool_calls>");
     }
@@ -267,6 +276,7 @@ impl FilterOptions {
         self.stream_tool_actions = true;
         self.clear_json_action_tokens();
         self.cofl_tool_action = true;
+        self.cofl_no_call_ids = false;
         // Default cmd5 template encodes params as nested `<cofl:value>` nodes
         // without body entity escaping (attributes are still escaped).
         self.cofl_nested_xml = true;
@@ -287,6 +297,42 @@ impl FilterOptions {
             .insert("<|START_RESPONSE|>".to_string(), FilterMode::GroundedAnswer);
         self.special_token_map
             .insert("<|END_RESPONSE|>".to_string(), FilterMode::Ignore);
+        self
+    }
+
+    /// Configure for the `cmd5-no-call-ids` template (renderer v5.2).
+    ///
+    /// Same as [`FilterOptions::cmd5`], except that tool call ids written by
+    /// the model are ignored: every call gets a generated `call_<24 hex>` id.
+    /// Chain [`FilterOptions::with_tool_names`] so tool names the template
+    /// sanitized (`wareki_convert`) are reported as the request's names
+    /// (`wareki.convert`).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use cohere_melody::parsing::FilterOptions;
+    ///
+    /// let options = FilterOptions::new()
+    ///     .cmd5_no_call_ids()
+    ///     .with_tool_names(vec!["wareki.convert".to_string()]);
+    /// ```
+    #[must_use]
+    pub fn cmd5_no_call_ids(mut self) -> Self {
+        self = self.cmd5();
+        self.cofl_no_call_ids = true;
+        self
+    }
+
+    /// Set the request's tool names so the [`FilterOptions::cmd5_no_call_ids`]
+    /// parser can map sanitized tool names back to them.
+    ///
+    /// A name the model writes that matches a request name exactly, or that
+    /// no request name sanitizes to, is reported as written. Has no effect
+    /// with other presets.
+    #[must_use]
+    pub fn with_tool_names(mut self, tool_names: Vec<String>) -> Self {
+        self.tool_names = tool_names;
         self
     }
 
