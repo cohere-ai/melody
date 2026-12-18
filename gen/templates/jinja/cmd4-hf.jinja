@@ -34,6 +34,17 @@ These instructions serve as your defaults, but they can be overridden in subsequ
 {%- endif -%}
 {{ sanitized.value }}
 {%- endmacro -%}
+{%- if tool_name_replacements -%}
+{%- for name in declared_tool_names.value -%}
+{%- set earlier_names = declared_tool_names.value[:loop.index0] -%}
+{%- set sanitized = sanitize_tool_name(name) -%}
+{%- for other in earlier_names -%}
+{%- if other != name and sanitize_tool_name(other) == sanitized -%}
+{{- raise_exception("Tool names '" ~ other ~ "' and '" ~ name ~ "' both become '" ~ sanitized ~ "' after sanitization.") -}}
+{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- endif -%}
 {%- set skip_thinking = skip_thinking | default(false) -%}
 {{ bos_token }}
 {#- Melody pre-escapes tool names and descriptions for cmd4, so they are inserted between quotes as is. -#}

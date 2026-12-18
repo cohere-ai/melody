@@ -886,6 +886,26 @@ mod tests {
     }
 
     #[test]
+    fn test_render_cmd5_no_call_ids_rejects_tool_names_colliding_after_sanitization() {
+        let input = json!({
+            "messages": [{"role": "User", "content": [{"type": "text", "text": "Hi"}]}],
+            "available_tools": [
+                {"name": "wareki.convert", "description": "", "parameters": {}},
+                {"name": "wareki_convert", "description": "", "parameters": {}},
+            ],
+        });
+        let mut opts = deserialize::<_, RenderCmd5Options>(&input).unwrap();
+        opts.template_id = Some("cmd5-no-call-ids".to_string());
+        let err = render_cmd5(&opts).unwrap_err().to_string();
+        assert!(
+            err.contains(
+                "Tool names 'wareki.convert' and 'wareki_convert' both become 'wareki_convert' after sanitization."
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
     fn test_render_cmd5_preserves_custom_template_jinja() {
         // Sentinel template that does not depend on any of the cmd5 substitutions so
         // we can prove the caller-supplied `template_jinja` is what actually got rendered.

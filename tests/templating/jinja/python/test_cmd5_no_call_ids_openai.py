@@ -10,9 +10,11 @@ The template must reproduce them byte for byte.
 """
 
 import json
+import re
 from typing import Any
 
 import pytest
+from jinja2.exceptions import TemplateError
 
 from test_jinja import Engine, render_template
 
@@ -158,6 +160,24 @@ def test_tool_names_are_sanitized_only_for_declared_tools(engine: Engine) -> Non
     assert '{"name": "orders_lookup"' in rendered
     assert '<cofl:tool_call name="orders_lookup">' in rendered
     assert '<cofl:tool_call name="legacy.lookup">' in rendered
+
+
+@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
+def test_tool_names_colliding_after_sanitization_are_rejected(engine: Engine) -> None:
+    """Calls carry only the sanitized name, so two tools sharing one could not be
+    told apart when parsing the model's calls."""
+    with pytest.raises(
+        TemplateError,
+        match=re.escape(
+            "Tool names 'wareki.convert' and 'wareki_convert' both become "
+            "'wareki_convert' after sanitization."
+        ),
+    ):
+        render(
+            engine,
+            messages=[{"role": "user", "content": "Convert 2026."}],
+            tools=[tool("wareki.convert"), tool("todos"), tool("wareki_convert")],
+        )
 
 
 @pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
