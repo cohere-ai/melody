@@ -1,3 +1,9 @@
+{#- model_generates_tool_call_ids (default true): when false (renderer v5.2), tool calls are rendered
+    without an id, and the model links results to calls by position, so each block of tool results is
+    rendered in the order of the preceding tool calls. Ids are compared as strings because native
+    Melody passes tool call ids as strings and tool result ids as integers. -#}
+{%- set model_generates_tool_call_ids = model_generates_tool_call_ids | default(true) %}
+{%- set last_call_ids = namespace(value=[]) %}
 {%- for message in messages %}
     {%- set msg_role_downcased = message.role | lower %}
     {%- if msg_role_downcased == 'system' and (not (loop.first and initial_instruction_message)) -%}
@@ -17,8 +23,9 @@
                     <|START_THINKING|><|END_THINKING|>
                 {%- endif %}
             {%- endif %}<cofl:tool_calls>
+            {%- set last_call_ids.value = message.tool_calls | map(attribute='id') | list %}
             {%- for tc in message.tool_calls -%}
-<cofl:tool_call id="{%- if regen_tool_call_ids -%}{{ tool_idx.value }}{%- else -%}{{ tc.id }}{%- endif -%}" name="{{ xml_attr(tc['function']['name']) }}">{{ render_tool_call_params(tc['function']['arguments']) }}</cofl:tool_call>
+<cofl:tool_call{% if model_generates_tool_call_ids %} id="{%- if regen_tool_call_ids -%}{{ tool_idx.value }}{%- else -%}{{ tc.id }}{%- endif -%}"{% endif %} name="{{ xml_attr(sanitize_tool_name(tc['function']['name'])) }}">{{ render_tool_call_params(tc['function']['arguments']) }}</cofl:tool_call>
                 {%- set tool_idx.value = tool_idx.value + 1 %}
             {%- endfor -%}
 </cofl:tool_calls><|END_OF_TURN_TOKEN|>
@@ -33,14 +40,35 @@
             {{ print_msg(message) }}<|END_OF_TURN_TOKEN|>
         {%- endif %}
     {%- elif msg_role_downcased == 'tool' and message.tool_call_id not in tool_ids_seen.value -%}
-<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results>{{ format_tool_message(messages, message) }}
+        {%- set block = namespace(msgs=[message]) %}
         {%- for msg in messages[loop.index0 + 1:] -%}
             {%- if msg.role | lower == 'tool' -%}
-{{ format_tool_message(messages, msg) }}
+                {%- set block.msgs = block.msgs + [msg] %}
                 {%- set tool_ids_seen.value = tool_ids_seen.value + [msg.tool_call_id] %}
             {%- else %}
                 {%- break %}
             {%- endif %}
+        {%- endfor -%}
+        {%- set ordered = namespace(msgs=block.msgs, used=[]) %}
+        {%- if not model_generates_tool_call_ids %}
+            {%- set ordered.msgs = [] %}
+            {%- for call_id in last_call_ids.value -%}
+                {%- for msg in block.msgs -%}
+                    {%- if msg.tool_call_id|string == call_id|string and loop.index0 not in ordered.used -%}
+                        {%- set ordered.msgs = ordered.msgs + [msg] %}
+                        {%- set ordered.used = ordered.used + [loop.index0] %}
+                    {%- endif -%}
+                {%- endfor -%}
+            {%- endfor -%}
+            {%- for msg in block.msgs -%}
+                {%- if loop.index0 not in ordered.used -%}
+                    {%- set ordered.msgs = ordered.msgs + [msg] %}
+                {%- endif -%}
+            {%- endfor -%}
+        {%- endif -%}
+<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results>
+        {%- for msg in ordered.msgs -%}
+{{ format_tool_message(messages, msg) }}
         {%- endfor -%}
 </cofl:tool_results><|END_OF_TURN_TOKEN|>
     {%- endif %}

@@ -23,7 +23,7 @@
 {%- endmacro -%}
 {%- macro document_turn(documents) -%}
 {# format documents into chat turn -#}
-<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{%- if not skip_thinking -%}<|START_THINKING|>I will look through the document to address the users needs.<|END_THINKING|>{%- endif -%}<cofl:tool_calls><cofl:tool_call id="0" name="direct-injected-document"></cofl:tool_call></cofl:tool_calls><|END_OF_TURN_TOKEN|><|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results><cofl:tool_result id="0" is_error="false">
+<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{%- if not skip_thinking -%}<|START_THINKING|>I will look through the document to address the users needs.<|END_THINKING|>{%- endif -%}<cofl:tool_calls><cofl:tool_call{% if model_generates_tool_call_ids %} id="0"{% endif %} name="direct-injected-document"></cofl:tool_call></cofl:tool_calls><|END_OF_TURN_TOKEN|><|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results><cofl:tool_result id="0" is_error="false">
 {%- for doc in documents -%}
 {%- set doc_val = doc.data if doc.data else doc -%}
 <cofl:tool_result_item index="{{ loop.index0 }}">{{ xml_text(doc_val|tojson) }}</cofl:tool_result_item>
@@ -63,8 +63,11 @@
 {{ xml_text(item|tojson) }}
 {%- endif -%}
 {%- endmacro %}
-{#- json_tool_results (on by default): text tool content holds tool results serialized as
-    JSON Lines, one result per line. When false,
+{#- json_tool_results (on unless set to false): text tool content holds tool results serialized as
+    JSON Lines, one result per line, since OpenAI-compatible servers such as vLLM can only send text
+    tool content. Each line renders as one result item, as Melody renders tool result documents,
+    whether the lines arrive as one string or split across text parts (vLLM may join text parts with
+    newlines). Native Melody sets it to false; clients can do so via chat_template_kwargs. When false,
     text is a plain-text result wrapped as {"content": text}. -#}
 {%- macro json_tool_result_items(contents) -%}
 {%- set item_idx = namespace(value=0) -%}

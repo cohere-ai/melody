@@ -16,7 +16,7 @@
 {%- if rendered_platform_turn_chunk %}
 
 {% endif -%}
-Reasoning effort: {{ reasoning_effort | lower }}.
+{{ reasoning_effort_label | default("Reasoning effort") }}: {{ reasoning_effort | lower }}.
 {% set rendered_platform_turn_chunk = true %}
 {%- endif %}
 
@@ -44,7 +44,7 @@ Note that both your responses and reflections can be grounded. Grounding means y
     {% endif %}
 {%- endif %}
 {%- for tool in tools %}
-    {"name": {{ tool_spec_string(tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
+    {"name": {{ tool_spec_string(sanitize_tool_name(tool['function']['name']) if tool['function']['name'] is string else tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
     {%- if not loop.last %},{% endif %}
 
 {% endfor %}

@@ -1,0 +1,45 @@
+{
+  "messages": [
+    {
+      "role": "User",
+      "content": [
+        {
+          "type": "text",
+          "text": "Look up order 42."
+        }
+      ]
+    },
+    {
+      "role": "Chatbot",
+      "tool_calls": [
+        {
+          "id": "call_1",
+          "name": "legacy.lookup",
+          "parameters": "{\"order\": 42}"
+        }
+      ]
+    },
+    {
+      "role": "Tool",
+      "tool_call_id": "call_1",
+      "content": [
+        {
+          "type": "document",
+          "document": {"error": "unknown tool legacy.lookup"}
+        }
+      ]
+    }
+  ],
+  "available_tools": [
+    {
+      "name": "orders.lookup",
+      "description": "Look up an order.",
+      "parameters": {
+        "type": "object",
+        "properties": {"order": {"type": "integer"}},
+        "required": ["order"]
+      }
+    }
+  ],
+  "reasoning_type": "enabled"
+}

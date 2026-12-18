@@ -1,0 +1,19 @@
+{
+  "grounding": "enabled",
+  "messages": [
+    {
+      "role": "User",
+      "content": [
+        {
+          "type": "text",
+          "text": "Summarize the uploaded PDF."
+        }
+      ]
+    }
+  ],
+  "documents": [
+    {"content": "pdf chunk 1"},
+    {"content": "pdf chunk 2"}
+  ],
+  "reasoning_type": "enabled"
+}
