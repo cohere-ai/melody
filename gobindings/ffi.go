@@ -687,7 +687,10 @@ func (a *cAllocator) Malloc(size uintptr) unsafe.Pointer {
 	if size == 0 {
 		return nil
 	}
-	p := C.malloc(C.size_t(size))
+	// calloc, not malloc: callers write pointer fields into this memory, and
+	// Go's write barrier hands each field's old value to the GC, which aborts
+	// on leftover bytes that look like a Go heap pointer. See golang/go#19928.
+	p := C.calloc(1, C.size_t(size))
 	a.ptrs = append(a.ptrs, p)
 	return p
 }
