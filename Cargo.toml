@@ -12,7 +12,7 @@ pythonize = { version = "0.27", optional = true }
 tokenizers = { version = "0.22.1", optional = true }
 libc = {  version = "0.2.140", optional = true}
 liquid = "0.26.11"
-minijinja = { version = "2.14.0", features = ["preserve_order","loop_controls"]}
+minijinja = { version = "2.14.0", features = ["preserve_order", "loop_controls", "loader"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_path_to_error = "0.1.20"
 thiserror = "2"
@@ -30,6 +30,10 @@ crate-type = ["rlib", "staticlib"]
 
 [[bench]]
 name = "write_decoded"
+harness = false
+
+[[bench]]
+name = "render_templating"
 harness = false
 
 [features]
