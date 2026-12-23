@@ -3,14 +3,20 @@ use crate::errors::MelodyError;
 use minijinja::Environment;
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
-use std::sync::{Arc, LazyLock, OnceLock, RwLock};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
 const CHAT_TEMPLATE: &str = "chat_template.jinja";
+const CUSTOM_CAPACITY: usize = 64;
+const MAX_CUSTOM_TEMPLATE_BYTES: usize = 256 * 1024;
+
+static JINJA: LazyLock<Environment<'static>> = LazyLock::new(new_jinja_env);
 
 pub(super) struct Builtin {
     name: &'static str,
     source: &'static str,
-    diagnostic: OnceLock<minijinja::Template<'static, 'static>>,
+    compiled: OnceLock<minijinja::Template<'static, 'static>>,
 }
 
 impl Builtin {
@@ -18,22 +24,20 @@ impl Builtin {
         Self {
             name,
             source,
-            diagnostic: OnceLock::new(),
+            compiled: OnceLock::new(),
         }
     }
 
-    fn render(&self, fields: &Map<String, Value>) -> Result<String, minijinja::Error> {
-        JINJA.get_template(self.name)?.render(fields).or_else(|_| {
-            // MiniJinja embeds the registered name in errors and has no public
-            // setter. Only on failure, replay with the original diagnostic name.
-            self.diagnostic
-                .get_or_init(|| {
-                    JINJA
-                        .template_from_named_str(CHAT_TEMPLATE, self.source)
-                        .expect("already compiled built-in template")
-                })
-                .render(fields)
+    fn template(&self) -> &minijinja::Template<'static, 'static> {
+        self.compiled.get_or_init(|| {
+            JINJA
+                .template_from_named_str(CHAT_TEMPLATE, self.source)
+                .expect("valid built-in Jinja template")
         })
+    }
+
+    fn render(&self, fields: &Map<String, Value>) -> Result<String, minijinja::Error> {
+        self.template().render(fields)
     }
 }
 
@@ -72,15 +76,6 @@ fn builtins() -> impl Iterator<Item = &'static Builtin> {
         .flatten()
 }
 
-static JINJA: LazyLock<Environment<'static>> = LazyLock::new(|| {
-    let mut env = new_jinja_env();
-    for template in builtins() {
-        env.add_template(template.name, template.source)
-            .expect("valid built-in Jinja template");
-    }
-    env
-});
-
 pub(super) enum Jinja<'a> {
     Builtin(&'static Builtin),
     Custom(&'a str),
@@ -116,6 +111,9 @@ impl<'a> Jinja<'a> {
     pub(super) fn render(&self, fields: &Map<String, Value>) -> Result<String, MelodyError> {
         match self {
             Self::Builtin(template) => Ok(template.render(fields)?),
+            Self::Custom(source) if source.len() > MAX_CUSTOM_TEMPLATE_BYTES => Ok(JINJA
+                .template_from_named_str(CHAT_TEMPLATE, source)?
+                .render(fields)?),
             Self::Custom(source) => {
                 let env = CUSTOM_JINJA.get(source)?;
                 Ok(env.get_template(CHAT_TEMPLATE)?.render(fields)?)
@@ -124,25 +122,41 @@ impl<'a> Jinja<'a> {
     }
 }
 
-const CUSTOM_CAPACITY: usize = 64;
 type CachedEnv = Arc<Environment<'static>>;
 
 #[derive(Default)]
 struct CustomCache {
-    entries: RwLock<VecDeque<(String, CachedEnv)>>,
+    entries: RwLock<VecDeque<(u64, CachedEnv)>>,
 }
 
 static CUSTOM_JINJA: LazyLock<CustomCache> = LazyLock::new(CustomCache::default);
 
+fn hash_source(source: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl CustomCache {
+    fn find(entries: &VecDeque<(u64, CachedEnv)>, hash: u64, source: &str) -> Option<CachedEnv> {
+        entries
+            .iter()
+            .find(|(entry_hash, env)| {
+                *entry_hash == hash
+                    && env
+                        .get_template(CHAT_TEMPLATE)
+                        .is_ok_and(|t| t.source() == source)
+            })
+            .map(|(_, env)| Arc::clone(env))
+    }
+
     fn get(&self, source: &str) -> Result<CachedEnv, minijinja::Error> {
-        let lookup = |entries: &VecDeque<(String, CachedEnv)>| {
-            entries
-                .iter()
-                .find(|(key, _)| key == source)
-                .map(|(_, env)| Arc::clone(env))
-        };
-        if let Some(env) = lookup(&self.entries.read().unwrap()) {
+        let hash = hash_source(source);
+        if let Some(env) = Self::find(
+            &self.entries.read().unwrap_or_else(PoisonError::into_inner),
+            hash,
+            source,
+        ) {
             return Ok(env);
         }
 
@@ -150,14 +164,14 @@ impl CustomCache {
         let mut env = new_jinja_env();
         env.add_template_owned(CHAT_TEMPLATE, source.to_owned())?;
         let env = Arc::new(env);
-        let mut entries = self.entries.write().unwrap();
-        if let Some(existing) = lookup(&entries) {
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = Self::find(&entries, hash, source) {
             return Ok(existing);
         }
         if entries.len() == CUSTOM_CAPACITY {
             entries.pop_front();
         }
-        entries.push_back((source.to_owned(), Arc::clone(&env)));
+        entries.push_back((hash, Arc::clone(&env)));
         Ok(env)
     }
 }
@@ -176,12 +190,21 @@ pub(super) fn render_liquid(
     source: &str,
     fields: &Map<String, Value>,
 ) -> Result<String, MelodyError> {
-    static CMD3V1: LazyLock<liquid::Template> =
-        LazyLock::new(|| LIQUID.parse(CMD3V1_TEMPLATE).unwrap());
-    static CMD3V3: LazyLock<liquid::Template> =
-        LazyLock::new(|| LIQUID.parse(CMD3V3_TEMPLATE).unwrap());
-    static CMD4V1: LazyLock<liquid::Template> =
-        LazyLock::new(|| LIQUID.parse(CMD4V1_TEMPLATE).unwrap());
+    static CMD3V1: LazyLock<liquid::Template> = LazyLock::new(|| {
+        LIQUID
+            .parse(CMD3V1_TEMPLATE)
+            .expect("valid built-in Liquid template")
+    });
+    static CMD3V3: LazyLock<liquid::Template> = LazyLock::new(|| {
+        LIQUID
+            .parse(CMD3V3_TEMPLATE)
+            .expect("valid built-in Liquid template")
+    });
+    static CMD4V1: LazyLock<liquid::Template> = LazyLock::new(|| {
+        LIQUID
+            .parse(CMD4V1_TEMPLATE)
+            .expect("valid built-in Liquid template")
+    });
 
     let template: &liquid::Template = match source {
         CMD3V1_TEMPLATE => &CMD3V1,
@@ -201,10 +224,7 @@ mod tests {
     #[test]
     fn builtins_by_source_and_id() {
         for template in builtins() {
-            assert_eq!(
-                JINJA.get_template(template.name).unwrap().source(),
-                template.source
-            );
+            assert_eq!(template.template().source(), template.source);
             let owned = template.source.to_owned();
             assert!(matches!(
                 Jinja::select(&CMD5, None, &owned),
@@ -273,6 +293,20 @@ mod tests {
                 .unwrap(),
             "first: 1"
         );
+    }
+
+    #[test]
+    fn oversized_custom_template_renders_without_caching() {
+        let before = CUSTOM_JINJA.entries.read().unwrap().len();
+        let padding = "x".repeat(MAX_CUSTOM_TEMPLATE_BYTES + 1);
+        let source = format!("{padding}{{{{ value }}}}");
+        let fields = json!({"value": 42});
+        let rendered = Jinja::Custom(&source)
+            .render(fields.as_object().unwrap())
+            .unwrap();
+        assert_eq!(rendered.len(), padding.len() + 2);
+        assert!(rendered.ends_with("42"));
+        assert_eq!(CUSTOM_JINJA.entries.read().unwrap().len(), before);
     }
 
     #[test]
