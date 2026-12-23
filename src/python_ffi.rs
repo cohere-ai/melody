@@ -432,10 +432,13 @@ impl PyFilter {
 /// ```
 #[pyfunction]
 #[allow(clippy::needless_pass_by_value)] // PyO3's FromPyObject extracts owned values
-fn render_cmd3(config: PyDictValue) -> PyResult<String> {
-    let opts: RenderCmd3Options = serde_path_to_error::deserialize(&config.0)
-        .map_err(|e| PyValueError::new_err(format!("Invalid config: {e}")))?;
-    rust_render_cmd3(&opts).map_err(|e| PyValueError::new_err(format!("Render error: {e}")))
+fn render_cmd3(py: Python<'_>, config: PyDictValue) -> PyResult<String> {
+    py.detach(move || {
+        let opts: RenderCmd3Options = serde_path_to_error::deserialize(&config.0)
+            .map_err(|e| format!("Invalid config: {e}"))?;
+        rust_render_cmd3(&opts).map_err(|e| format!("Render error: {e}"))
+    })
+    .map_err(PyValueError::new_err)
 }
 
 /// Render a Command 4 format prompt.
@@ -466,10 +469,13 @@ fn render_cmd3(config: PyDictValue) -> PyResult<String> {
 /// ```
 #[pyfunction]
 #[allow(clippy::needless_pass_by_value)] // PyO3's FromPyObject extracts owned values
-fn render_cmd4(config: PyDictValue) -> PyResult<String> {
-    let opts: RenderCmd4Options = serde_path_to_error::deserialize(&config.0)
-        .map_err(|e| PyValueError::new_err(format!("Invalid config: {e}")))?;
-    rust_render_cmd4(&opts).map_err(|e| PyValueError::new_err(format!("Render error: {e}")))
+fn render_cmd4(py: Python<'_>, config: PyDictValue) -> PyResult<String> {
+    py.detach(move || {
+        let opts: RenderCmd4Options = serde_path_to_error::deserialize(&config.0)
+            .map_err(|e| format!("Invalid config: {e}"))?;
+        rust_render_cmd4(&opts).map_err(|e| format!("Render error: {e}"))
+    })
+    .map_err(PyValueError::new_err)
 }
 
 /// Render a Command 5 format prompt.
@@ -492,10 +498,13 @@ fn render_cmd4(config: PyDictValue) -> PyResult<String> {
 /// ```
 #[pyfunction]
 #[allow(clippy::needless_pass_by_value)] // PyO3's FromPyObject extracts owned values
-fn render_cmd5(config: PyDictValue) -> PyResult<String> {
-    let opts: RenderCmd5Options = serde_path_to_error::deserialize(&config.0)
-        .map_err(|e| PyValueError::new_err(format!("Invalid config: {e}")))?;
-    rust_render_cmd5(&opts).map_err(|e| PyValueError::new_err(format!("Render error: {e}")))
+fn render_cmd5(py: Python<'_>, config: PyDictValue) -> PyResult<String> {
+    py.detach(move || {
+        let opts: RenderCmd5Options = serde_path_to_error::deserialize(&config.0)
+            .map_err(|e| format!("Invalid config: {e}"))?;
+        rust_render_cmd5(&opts).map_err(|e| format!("Render error: {e}"))
+    })
+    .map_err(PyValueError::new_err)
 }
 
 /// Parse a complete parse-model generation with interleaved `[visual_element]` blocks.

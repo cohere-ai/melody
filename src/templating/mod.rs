@@ -8,6 +8,7 @@
 //! which jinja template is selected.
 
 mod lib;
+mod templates;
 
 /// Type definitions for templating structures like messages, roles, and content.
 pub mod types;

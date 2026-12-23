@@ -790,16 +790,12 @@ fn tojson(value: &minijinja::Value) -> Result<minijinja::Value, minijinja::Error
 
 // Set the minijinja env according to the huggingface settings:
 // https://github.com/huggingface/transformers/blob/57278c904c5158999d31a0db8bfcd63360c37b48/src/transformers/utils/chat_template_utils.py#L455-L460
-pub(crate) fn get_minijinja_env<'a>(
-    template_name: &'a str,
-    template: &'a str,
-) -> Result<minijinja::Environment<'a>, minijinja::Error> {
+pub(super) fn new_jinja_env() -> Environment<'static> {
     let mut env = Environment::new();
     env.set_trim_blocks(true);
     env.set_lstrip_blocks(true);
     env.add_filter("tojson", tojson);
-    env.add_template(template_name, template)?;
-    Ok(env)
+    env
 }
 
 // This function does the majority of work needed to convert from our internal message format to
