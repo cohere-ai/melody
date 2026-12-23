@@ -297,7 +297,6 @@ mod tests {
 
     #[test]
     fn oversized_custom_template_renders_without_caching() {
-        let before = CUSTOM_JINJA.entries.read().unwrap().len();
         let padding = "x".repeat(MAX_CUSTOM_TEMPLATE_BYTES + 1);
         let source = format!("{padding}{{{{ value }}}}");
         let fields = json!({"value": 42});
@@ -306,7 +305,8 @@ mod tests {
             .unwrap();
         assert_eq!(rendered.len(), padding.len() + 2);
         assert!(rendered.ends_with("42"));
-        assert_eq!(CUSTOM_JINJA.entries.read().unwrap().len(), before);
+        let entries = CUSTOM_JINJA.entries.read().unwrap();
+        assert!(CustomCache::find(&entries, hash_source(&source), &source).is_none());
     }
 
     #[test]
