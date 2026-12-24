@@ -165,9 +165,8 @@
 {%- set tool_ids_seen = namespace(value=[]) %}
 {%- set regen_tool_call_ids = regen_tool_call_ids | default(true) -%}
 {%- set sent_documents = namespace(value=false) -%}
-{%- set render_reasoning_effort = false -%}
 
-{%- if render_tools_section or render_platform_instruction_override or render_reasoning_effort or render_grounding or json_mode -%}
+{%- if render_tools_section or render_platform_instruction_override or render_grounding or json_mode -%}
 <|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TEXT|>
 {%- elif not render_developer_instruction -%}
 <|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>
@@ -179,14 +178,6 @@
 {{ platform_instruction_override }}
 {% set rendered_platform_turn_chunk = true %}
 {%- else %}
-{%- endif %}
-
-{%- if render_reasoning_effort -%}
-{%- if rendered_platform_turn_chunk %}
-
-{% endif -%}
-{{ reasoning_effort_label | default("Reasoning effort") }}: {{ reasoning_effort | lower }}.
-{% set rendered_platform_turn_chunk = true %}
 {%- endif %}
 
 {%- if render_grounding -%}
@@ -213,7 +204,7 @@ Note that both your responses and reflections can be grounded. Grounding means y
     {% endif %}
 {%- endif %}
 {%- for tool in tools %}
-    {"name": {{ tool_spec_string(sanitize_tool_name(tool['function']['name']) if tool['function']['name'] is string else tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
+    {"name": {{ tool_spec_string(tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
     {%- if not loop.last %},{% endif %}
 
 {% endfor %}

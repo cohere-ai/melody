@@ -185,7 +185,7 @@ def test_reasoning_effort_renders_thinking_effort_line(engine: Engine) -> None:
     rendered = render(
         engine,
         messages=[{"role": "user", "content": "Hello!"}],
-        reasoning_effort="high",
+        reasoning_effort_level="high",
         platform_instruction_override="Custom platform instruction.",
     )
     assert "Custom platform instruction.\n\nThinking effort: high.\n\n" in rendered

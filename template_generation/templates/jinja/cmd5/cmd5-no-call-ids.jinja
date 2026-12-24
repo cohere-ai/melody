@@ -3,7 +3,6 @@
 {%- set model_generates_tool_call_ids = false -%}
 {%- set regen_tool_call_ids = false -%}
 {%- set tool_name_replacements = {".": "_"} -%}
-{%- set reasoning_effort_label = "Thinking effort" -%}
 {% include "reasoning_init.jinja" %}
 {% include "variables.jinja" %}
 {{ bos_token }}
@@ -11,7 +10,8 @@
 {% include "macros_content.jinja" %}
 {% include "macros_reasoning.jinja" %}
 {% include "setup.jinja" %}
-{%- set render_reasoning_effort = reasoning_effort is defined and (reasoning_effort | lower) != "none" and not (reasoning_effort_instruction_rendered is defined and reasoning_effort_instruction_rendered) -%}
+{#- reasoning_effort_level renders as "Thinking effort: {level}.", as in cmd5-reasoningeffort. -#}
+{%- set render_reasoning_effort = reasoning and reasoning_effort_level is defined and reasoning_effort_level is not none and not (reasoning_effort_instruction_rendered is defined and reasoning_effort_instruction_rendered) -%}
 
 {% include "platform_turn.jinja" %}
 {% include "messages_loop.jinja" %}{% include "generation_prompt_reasoning.jinja" %}

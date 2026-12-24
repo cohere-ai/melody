@@ -3,7 +3,6 @@
 {%- set model_generates_tool_call_ids = false -%}
 {%- set regen_tool_call_ids = false -%}
 {%- set tool_name_replacements = {".": "_"} -%}
-{%- set reasoning_effort_label = "Thinking effort" -%}
 {%- set reasoning = reasoning if reasoning is not undefined else (false if reasoning_effort is defined and reasoning_effort | lower == "none" else true) -%}
 {%- set grounding = grounding | default("disabled") | upper %}
 {%- set grounding_enabled = grounding == "ENABLED" %}
@@ -214,7 +213,8 @@
 {%- set tool_ids_seen = namespace(value=[]) %}
 {%- set regen_tool_call_ids = regen_tool_call_ids | default(true) -%}
 {%- set sent_documents = namespace(value=false) -%}
-{%- set render_reasoning_effort = reasoning_effort is defined and (reasoning_effort | lower) != "none" and not (reasoning_effort_instruction_rendered is defined and reasoning_effort_instruction_rendered) -%}
+{#- reasoning_effort_level renders as "Thinking effort: {level}.", as in cmd5-reasoningeffort. -#}
+{%- set render_reasoning_effort = reasoning and reasoning_effort_level is defined and reasoning_effort_level is not none and not (reasoning_effort_instruction_rendered is defined and reasoning_effort_instruction_rendered) -%}
 
 {%- if render_tools_section or render_platform_instruction_override or render_reasoning_effort or render_grounding or json_mode -%}
 <|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TEXT|>
@@ -234,7 +234,7 @@
 {%- if rendered_platform_turn_chunk %}
 
 {% endif -%}
-{{ reasoning_effort_label | default("Reasoning effort") }}: {{ reasoning_effort | lower }}.
+Thinking effort: {{ reasoning_effort_level | float if reasoning_effort_level is number else reasoning_effort_level | lower }}.
 {% set rendered_platform_turn_chunk = true %}
 {%- endif %}
 
