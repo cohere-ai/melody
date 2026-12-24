@@ -162,11 +162,10 @@ impl FilterImpl {
         let full = caps.get(0).expect("full match");
         let attrs = caps.get(1).map_or("", |m| m.as_str());
 
-        let id = extract_attr(attrs, "id").map_or_else(String::default, decode_xml_entities);
-        let name = extract_attr(attrs, "name").map_or_else(String::default, decode_xml_entities);
+        let (id, name) = self.cofl_tool_call_id_and_name(attrs);
 
         let mut out = Vec::new();
-        if self.stream_tool_actions && !id.is_empty() {
+        if self.stream_tool_actions {
             out.push(FilterOutput {
                 tool_call_delta: Some(FilterToolCallDelta {
                     index: self.cofl_nested_action_metadata.cur_tool_call_index,

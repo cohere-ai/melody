@@ -23,7 +23,7 @@
 {%- endmacro -%}
 {%- macro document_turn(documents) -%}
 {# format documents into chat turn -#}
-<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{%- if not skip_thinking -%}<|START_THINKING|>I will look through the document to address the users needs.<|END_THINKING|>{%- endif -%}<cofl:tool_calls><cofl:tool_call id="0" name="direct-injected-document"></cofl:tool_call></cofl:tool_calls><|END_OF_TURN_TOKEN|><|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results><cofl:tool_result id="0" is_error="false">
+<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{%- if not skip_thinking -%}<|START_THINKING|>I will look through the document to address the users needs.<|END_THINKING|>{%- endif -%}<cofl:tool_calls><cofl:tool_call{% if model_generates_tool_call_ids %} id="0"{% endif %} name="direct-injected-document"></cofl:tool_call></cofl:tool_calls><|END_OF_TURN_TOKEN|><|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results><cofl:tool_result id="0" is_error="false">
 {%- for doc in documents -%}
 {%- set doc_val = doc.data if doc.data else doc -%}
 <cofl:tool_result_item index="{{ loop.index0 }}">{{ xml_text(doc_val|tojson) }}</cofl:tool_result_item>

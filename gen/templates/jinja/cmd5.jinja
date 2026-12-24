@@ -8,6 +8,33 @@
 {%- set has_developer_instruction = developer_instruction or developer_instruction == "" %}
 {%- set render_developer_instruction = true if developer_instruction else false %}
 {%- set convert_first_system_msg = convert_first_system_msg | default(true) -%}
+{#- tool_name_replacements: rewrites applied in order to tool names in the tool list and in calls to
+    declared tools, so the model only sees names the serving platform accepts. -#}
+{%- set tool_name_replacements = tool_name_replacements | default({}) -%}
+{%- set declared_tool_names = namespace(value=[]) -%}
+{%- for tool in tools or [] -%}
+{%- set declared_tool_names.value = declared_tool_names.value + [tool['function']['name']] -%}
+{%- endfor -%}
+{%- macro sanitize_tool_name(name) -%}
+{%- set sanitized = namespace(value=name) -%}
+{%- if name is string and name in declared_tool_names.value -%}
+{%- for old, new in tool_name_replacements|items -%}
+{%- set sanitized.value = sanitized.value|replace(old, new) -%}
+{%- endfor -%}
+{%- endif -%}
+{{ sanitized.value }}
+{%- endmacro -%}
+{%- if tool_name_replacements -%}
+{%- for name in declared_tool_names.value -%}
+{%- set earlier_names = declared_tool_names.value[:loop.index0] -%}
+{%- set sanitized = sanitize_tool_name(name) -%}
+{%- for other in earlier_names -%}
+{%- if other != name and sanitize_tool_name(other) == sanitized -%}
+{{- raise_exception("Tool names '" ~ other ~ "' and '" ~ name ~ "' both become '" ~ sanitized ~ "' after sanitization.") -}}
+{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- endif -%}
 {%- set skip_thinking = skip_thinking | default(false) -%}
 {{ bos_token }}
 {#- Escape XML text, then restore <|...|> special-token delimiters (e.g. image placeholders) so tokenizers still recognize them. -#}
@@ -35,7 +62,7 @@
 {%- endmacro -%}
 {%- macro document_turn(documents) -%}
 {# format documents into chat turn -#}
-<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{%- if not skip_thinking -%}<|START_THINKING|>I will look through the document to address the users needs.<|END_THINKING|>{%- endif -%}<cofl:tool_calls><cofl:tool_call id="0" name="direct-injected-document"></cofl:tool_call></cofl:tool_calls><|END_OF_TURN_TOKEN|><|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results><cofl:tool_result id="0" is_error="false">
+<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{%- if not skip_thinking -%}<|START_THINKING|>I will look through the document to address the users needs.<|END_THINKING|>{%- endif -%}<cofl:tool_calls><cofl:tool_call{% if model_generates_tool_call_ids %} id="0"{% endif %} name="direct-injected-document"></cofl:tool_call></cofl:tool_calls><|END_OF_TURN_TOKEN|><|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results><cofl:tool_result id="0" is_error="false">
 {%- for doc in documents -%}
 {%- set doc_val = doc.data if doc.data else doc -%}
 <cofl:tool_result_item index="{{ loop.index0 }}">{{ xml_text(doc_val|tojson) }}</cofl:tool_result_item>
@@ -220,7 +247,7 @@ Note that both your responses and reflections can be grounded. Grounding means y
     {% endif %}
 {%- endif %}
 {%- for tool in tools %}
-    {"name": {{ tool_spec_string(tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
+    {"name": {{ tool_spec_string(sanitize_tool_name(tool['function']['name']) if tool['function']['name'] is string else tool['function']['name']) }}, "description": {{ tool_spec_string(tool['function']['description']) }}, "parameters": {{ tool['function']['parameters']|tojson }}, "responses": null}
     {%- if not loop.last %},{% endif %}
 
 {% endfor %}
@@ -253,6 +280,12 @@ Your output should adhere to the following json schema:
 {%- if render_developer_instruction -%}
 <|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>{{ print_msg(developer_instruction) }}<|END_OF_TURN_TOKEN|>
 {%- endif %}
+{#- model_generates_tool_call_ids (default true): when false (renderer v5.2), tool calls are rendered
+    without an id, and the model links results to calls by position, so each block of tool results is
+    rendered in the order of the preceding tool calls. Ids are compared as strings because native
+    Melody passes tool call ids as strings and tool result ids as integers. -#}
+{%- set model_generates_tool_call_ids = model_generates_tool_call_ids | default(true) %}
+{%- set last_call_ids = namespace(value=[]) %}
 {%- for message in messages %}
     {%- set msg_role_downcased = message.role | lower %}
     {%- if msg_role_downcased == 'system' and (not (loop.first and initial_instruction_message)) -%}
@@ -272,8 +305,9 @@ Your output should adhere to the following json schema:
                     <|START_THINKING|><|END_THINKING|>
                 {%- endif %}
             {%- endif %}<cofl:tool_calls>
+            {%- set last_call_ids.value = message.tool_calls | map(attribute='id') | list %}
             {%- for tc in message.tool_calls -%}
-<cofl:tool_call id="{%- if regen_tool_call_ids -%}{{ tool_idx.value }}{%- else -%}{{ tc.id }}{%- endif -%}" name="{{ xml_attr(tc['function']['name']) }}">{{ render_tool_call_params(tc['function']['arguments']) }}</cofl:tool_call>
+<cofl:tool_call{% if model_generates_tool_call_ids %} id="{%- if regen_tool_call_ids -%}{{ tool_idx.value }}{%- else -%}{{ tc.id }}{%- endif -%}"{% endif %} name="{{ xml_attr(sanitize_tool_name(tc['function']['name'])) }}">{{ render_tool_call_params(tc['function']['arguments']) }}</cofl:tool_call>
                 {%- set tool_idx.value = tool_idx.value + 1 %}
             {%- endfor -%}
 </cofl:tool_calls><|END_OF_TURN_TOKEN|>
@@ -288,14 +322,35 @@ Your output should adhere to the following json schema:
             {{ print_msg(message) }}<|END_OF_TURN_TOKEN|>
         {%- endif %}
     {%- elif msg_role_downcased == 'tool' and message.tool_call_id not in tool_ids_seen.value -%}
-<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results>{{ format_tool_message(messages, message) }}
+        {%- set block = namespace(msgs=[message]) %}
         {%- for msg in messages[loop.index0 + 1:] -%}
             {%- if msg.role | lower == 'tool' -%}
-{{ format_tool_message(messages, msg) }}
+                {%- set block.msgs = block.msgs + [msg] %}
                 {%- set tool_ids_seen.value = tool_ids_seen.value + [msg.tool_call_id] %}
             {%- else %}
                 {%- break %}
             {%- endif %}
+        {%- endfor -%}
+        {%- set ordered = namespace(msgs=block.msgs, used=[]) %}
+        {%- if not model_generates_tool_call_ids %}
+            {%- set ordered.msgs = [] %}
+            {%- for call_id in last_call_ids.value -%}
+                {%- for msg in block.msgs -%}
+                    {%- if msg.tool_call_id|string == call_id|string and loop.index0 not in ordered.used -%}
+                        {%- set ordered.msgs = ordered.msgs + [msg] %}
+                        {%- set ordered.used = ordered.used + [loop.index0] %}
+                    {%- endif -%}
+                {%- endfor -%}
+            {%- endfor -%}
+            {%- for msg in block.msgs -%}
+                {%- if loop.index0 not in ordered.used -%}
+                    {%- set ordered.msgs = ordered.msgs + [msg] %}
+                {%- endif -%}
+            {%- endfor -%}
+        {%- endif -%}
+<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><cofl:tool_results>
+        {%- for msg in ordered.msgs -%}
+{{ format_tool_message(messages, msg) }}
         {%- endfor -%}
 </cofl:tool_results><|END_OF_TURN_TOKEN|>
     {%- endif %}

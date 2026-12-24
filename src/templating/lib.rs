@@ -144,6 +144,8 @@ static CMD5_NO_ESCAPE_JINJA_TEMPLATE: &str =
     include_str!("../../gen/templates/jinja/cmd5-no-escape.jinja");
 static CMD5_STRICT_JINJA_TEMPLATE: &str =
     include_str!("../../gen/templates/jinja/cmd5-strict.jinja");
+static CMD5_NO_CALL_IDS_JINJA_TEMPLATE: &str =
+    include_str!("../../gen/templates/jinja/cmd5-no-call-ids.jinja");
 impl Default for RenderCmd4Options<'_> {
     fn default() -> Self {
         Self {
@@ -241,6 +243,7 @@ enum CMD5JinjaTemplates {
     CMD5,
     CMD5NoEscape,
     CMD5Strict,
+    CMD5NoCallIds,
 }
 
 impl CMD5JinjaTemplates {
@@ -249,6 +252,7 @@ impl CMD5JinjaTemplates {
             CMD5JinjaTemplates::CMD5 => CMD5_JINJA_TEMPLATE,
             CMD5JinjaTemplates::CMD5NoEscape => CMD5_NO_ESCAPE_JINJA_TEMPLATE,
             CMD5JinjaTemplates::CMD5Strict => CMD5_STRICT_JINJA_TEMPLATE,
+            CMD5JinjaTemplates::CMD5NoCallIds => CMD5_NO_CALL_IDS_JINJA_TEMPLATE,
         }
     }
 }
@@ -261,6 +265,7 @@ impl FromStr for CMD5JinjaTemplates {
             "cmd5" => Ok(Self::CMD5),
             "cmd5-no-escape" => Ok(Self::CMD5NoEscape),
             "cmd5-strict" => Ok(Self::CMD5Strict),
+            "cmd5-no-call-ids" => Ok(Self::CMD5NoCallIds),
             _ => Err(MelodyError::TemplateValidation(format!(
                 "unknown template id: {o}"
             ))),
@@ -864,6 +869,43 @@ mod tests {
     }
 
     #[test]
+    fn test_render_cmd5_no_call_ids_jinja_from_dir() {
+        let mut ran_any = false;
+        for (test_name, input_json, expected, _) in read_test_cases("jinja/cmd5_no_call_ids") {
+            println!("Running cmd5-no-call-ids jinja test case: {test_name}");
+            let mut opts = deserialize::<_, RenderCmd5Options>(&input_json).unwrap();
+            opts.template_id = Some("cmd5-no-call-ids".to_string());
+            let rendered = render_cmd5(&opts).unwrap();
+            assert_eq!(expected, rendered, "Failed test: {}", test_name);
+            ran_any = true;
+        }
+        assert!(
+            ran_any,
+            "no cmd5-no-call-ids jinja test fixtures were found in tests/templating/jinja/cmd5_no_call_ids"
+        );
+    }
+
+    #[test]
+    fn test_render_cmd5_no_call_ids_rejects_tool_names_colliding_after_sanitization() {
+        let input = json!({
+            "messages": [{"role": "User", "content": [{"type": "text", "text": "Hi"}]}],
+            "available_tools": [
+                {"name": "wareki.convert", "description": "", "parameters": {}},
+                {"name": "wareki_convert", "description": "", "parameters": {}},
+            ],
+        });
+        let mut opts = deserialize::<_, RenderCmd5Options>(&input).unwrap();
+        opts.template_id = Some("cmd5-no-call-ids".to_string());
+        let err = render_cmd5(&opts).unwrap_err().to_string();
+        assert!(
+            err.contains(
+                "Tool names 'wareki.convert' and 'wareki_convert' both become 'wareki_convert' after sanitization."
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
     fn test_render_cmd5_preserves_custom_template_jinja() {
         // Sentinel template that does not depend on any of the cmd5 substitutions so
         // we can prove the caller-supplied `template_jinja` is what actually got rendered.
@@ -1029,6 +1071,27 @@ mod tests {
         for (test_name, input_json, _, output_path) in cases {
             let mut opts = deserialize::<_, RenderCmd5Options>(&input_json).unwrap();
             opts.template_id = Some("cmd5-strict".to_string());
+            let rendered = render_cmd5(&opts).unwrap();
+            let bytes_written = rendered.len();
+            fs::write(&output_path, &rendered)
+                .unwrap_or_else(|e| panic!("failed to write {output_path:?} for {test_name}: {e}"));
+            println!("Wrote fixture: {test_name} ({bytes_written} bytes)");
+        }
+    }
+
+    /// Helper test that rewrites every `output.txt` under `tests/templating/jinja/cmd5_no_call_ids`
+    /// from the current cmd5-no-call-ids template output.
+    #[test]
+    #[ignore = "fixture regenerator; run on demand via `--ignored`"]
+    fn regenerate_cmd5_no_call_ids_jinja_fixtures() {
+        let cases = read_test_cases("jinja/cmd5_no_call_ids");
+        assert!(
+            !cases.is_empty(),
+            "no cmd5-no-call-ids jinja input fixtures were found in tests/templating/jinja/cmd5_no_call_ids"
+        );
+        for (test_name, input_json, _, output_path) in cases {
+            let mut opts = deserialize::<_, RenderCmd5Options>(&input_json).unwrap();
+            opts.template_id = Some("cmd5-no-call-ids".to_string());
             let rendered = render_cmd5(&opts).unwrap();
             let bytes_written = rendered.len();
             fs::write(&output_path, &rendered)
