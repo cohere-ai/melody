@@ -163,6 +163,35 @@ def test_tool_names_are_sanitized_only_for_declared_tools(engine: Engine) -> Non
 
 
 @pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
+@pytest.mark.parametrize(
+    "template_name",
+    ["cmd4-v2.jinja", "cmd5.jinja", "cmd5-strict.jinja", "cmd5-no-escape.jinja"],
+)
+def test_tool_name_replacements_apply_to_tool_list_and_calls(
+    engine: Engine, template_name: str
+) -> None:
+    """Other templates take tool_name_replacements as a kwarg; the tool list and
+    the calls must agree on the rewritten name."""
+    rendered = render_template(
+        TEMPLATE_DIR,
+        template_name,
+        engine,
+        add_generation_prompt=True,
+        bos_token="<BOS_TOKEN>",
+        messages=[
+            {"role": "user", "content": "Look up order 42."},
+            {"role": "assistant", "tool_calls": [tool_call("0", "orders.lookup", {})]},
+            {"role": "tool", "tool_call_id": "0", "content": '{"status": "shipped"}'},
+        ],
+        tools=[tool("orders.lookup")],
+        tool_name_replacements={".": "_"},
+    )
+    assert "orders.lookup" not in rendered
+    assert '{"name": "orders_lookup"' in rendered
+    assert rendered.count("orders_lookup") == 2
+
+
+@pytest.mark.parametrize("engine", [Engine.JINJA2, Engine.MINIJINJA])
 def test_tool_names_colliding_after_sanitization_are_rejected(engine: Engine) -> None:
     """Calls carry only the sanitized name, so two tools sharing one could not be
     told apart when parsing the model's calls."""
